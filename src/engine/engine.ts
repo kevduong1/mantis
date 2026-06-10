@@ -1,0 +1,364 @@
+import path from 'node:path';
+import { loadConfig, type DeepPartial } from '../config/load.js';
+import type { MantisConfig } from '../config/schema.js';
+import { PermissionBroker, type AskHandler } from '../permissions/broker.js';
+import { buildSystemPrompt } from '../prompts/system.js';
+import { ProviderRegistry, type AdapterFactory, type ResolvedModel } from '../providers/registry.js';
+import { saveArtifact } from '../session/artifacts.js';
+import { listSessions } from '../session/list.js';
+import { logPath, newSessionId, sessionPath } from '../session/paths.js';
+import { rebuildSession } from '../session/resume.js';
+import { SessionStore } from '../session/store.js';
+import { bashTool } from '../tools/bash.js';
+import { editTool } from '../tools/edit.js';
+import { readTool } from '../tools/read.js';
+import { ToolRegistry } from '../tools/registry.js';
+import { toolResultBudget } from '../tools/truncate.js';
+import type { ToolContext } from '../tools/types.js';
+import { writeTool } from '../tools/write.js';
+import { initLog, log } from '../util/log.js';
+import { estimateTokens } from '../util/tokens.js';
+import { AgentState } from './agent.js';
+import { EventBus, type AgentEvent, type PermissionDecision, type PermissionMode, type SessionSummary } from './events.js';
+import { FileTracker } from './file-tracker.js';
+import { runTurn } from './loop.js';
+import { userMessage, type TodoItem } from './messages.js';
+import { SteeringQueue } from './queue.js';
+
+export interface EngineOptions {
+  cwd?: string;
+  /** "provider/model" ref; defaults to config.defaultModel. */
+  model?: string;
+  /** Resume a session by id, or 'latest' for the most recent. */
+  resume?: string;
+  mode?: PermissionMode;
+  configOverrides?: DeepPartial<MantisConfig>;
+  /** Headless permission decisions (benchmarks, tests). Omit for event-based asks. */
+  permissionHandler?: AskHandler;
+  /** Test seam: inject fake provider adapters. */
+  adapterFactory?: AdapterFactory;
+  /** Skip JSONL persistence entirely (subagent scratch runs, some tests). */
+  ephemeral?: boolean;
+}
+
+export interface EngineState {
+  sessionId: string;
+  cwd: string;
+  model: string;
+  mode: PermissionMode;
+  todos: TodoItem[];
+  title?: string;
+  turnActive: boolean;
+}
+
+export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
+  const cwd = path.resolve(opts.cwd ?? process.cwd());
+  const { config, warnings } = await loadConfig({ cwd, overrides: opts.configOverrides });
+  initLog(logPath());
+
+  const registry = new ProviderRegistry(config, opts.adapterFactory);
+  const modelRef = opts.model ?? config.defaultModel;
+  const resolved = registry.resolve(modelRef);
+
+  // --- session: resume or create -------------------------------------------
+  let sessionId: string;
+  let store: SessionStore | null = null;
+  let resumed = false;
+  let hydrate: Parameters<AgentState['hydrate']>[0] | null = null;
+  let mode: PermissionMode = opts.mode ?? config.permissions.mode;
+  let actualResolved = resolved;
+
+  if (opts.resume) {
+    const sessions = await listSessions(cwd);
+    const target =
+      opts.resume === 'latest' ? sessions[0] : sessions.find((s) => s.id === opts.resume || s.id.endsWith(opts.resume as string));
+    if (!target) {
+      throw new Error(
+        opts.resume === 'latest'
+          ? 'no sessions found for this project'
+          : `session "${opts.resume}" not found`,
+      );
+    }
+    const { entries, warnings: readWarnings } = await SessionStore.read(target.path);
+    warnings.push(...readWarnings);
+    const rebuilt = rebuildSession(entries);
+    sessionId = target.id;
+    store = new SessionStore(target.path);
+    hydrate = {
+      messages: rebuilt.messages,
+      todos: rebuilt.todos,
+      nextMsgSeq: rebuilt.nextMsgSeq,
+      title: rebuilt.title,
+    };
+    if (!opts.mode && rebuilt.mode) mode = rebuilt.mode;
+    if (!opts.model && rebuilt.model) actualResolved = registry.resolve(rebuilt.model);
+    resumed = true;
+  } else {
+    sessionId = newSessionId();
+    if (!opts.ephemeral) {
+      store = new SessionStore(sessionPath(cwd, sessionId));
+      await store.append({
+        t: 'meta',
+        v: 1,
+        id: sessionId,
+        cwd,
+        model: actualResolved.ref,
+        createdAt: new Date().toISOString(),
+        engine: 'mantis@0.1.0',
+      });
+    }
+  }
+
+  const engine = new Engine({
+    cwd,
+    config,
+    registry,
+    resolved: actualResolved,
+    sessionId,
+    store,
+    mode,
+    resumed,
+    permissionHandler: opts.permissionHandler,
+  });
+  if (hydrate) engine.stateRef.hydrate(hydrate);
+  await engine.refreshSystemPrompt();
+
+  for (const w of warnings) engine.events.emit({ type: 'status', level: 'warn', message: w });
+  log('info', 'engine created', { sessionId, model: actualResolved.ref, resumed });
+  return engine;
+}
+
+export class Engine {
+  readonly events = new EventBus();
+  readonly stateRef: AgentState;
+  readonly cwd: string;
+  readonly sessionId: string;
+
+  private config: MantisConfig;
+  private registry: ProviderRegistry;
+  private resolved: ResolvedModel;
+  private store: SessionStore | null;
+  private broker: PermissionBroker;
+  private tools = new ToolRegistry();
+  private fileTracker = new FileTracker();
+  private steering = new SteeringQueue();
+  private engineAbort = new AbortController();
+  private turnAbort: AbortController | null = null;
+  private turnChain: Promise<unknown> = Promise.resolve();
+  private turnActive = false;
+  private systemPrompt = '';
+  private resumed: boolean;
+
+  constructor(deps: {
+    cwd: string;
+    config: MantisConfig;
+    registry: ProviderRegistry;
+    resolved: ResolvedModel;
+    sessionId: string;
+    store: SessionStore | null;
+    mode: PermissionMode;
+    resumed: boolean;
+    permissionHandler?: AskHandler;
+  }) {
+    this.cwd = deps.cwd;
+    this.config = deps.config;
+    this.registry = deps.registry;
+    this.resolved = deps.resolved;
+    this.sessionId = deps.sessionId;
+    this.store = deps.store;
+    this.resumed = deps.resumed;
+    this.stateRef = new AgentState(deps.sessionId, deps.store, deps.mode, deps.resolved.ref);
+
+    this.broker = new PermissionBroker({
+      mode: deps.mode,
+      askHandler: deps.permissionHandler,
+      events: {
+        onRequest: (request) => this.events.emit({ type: 'permission-request', request }),
+        onResolved: (id, behavior) => this.events.emit({ type: 'permission-resolved', id, behavior }),
+      },
+    });
+
+    this.tools.register(readTool);
+    this.tools.register(writeTool);
+    this.tools.register(editTool);
+    this.tools.register(bashTool);
+  }
+
+  on(fn: (ev: AgentEvent) => void): () => void {
+    return this.events.on(fn);
+  }
+
+  /** Independent AsyncIterable over events (headless consumption). */
+  eventStream(): AsyncIterableIterator<AgentEvent> & { close(): void } {
+    return this.events.events();
+  }
+
+  /**
+   * Main entry: user text or a /command. Resolves when the input has been
+   * fully handled (turn complete, or queued into an active turn).
+   */
+  async handleInput(text: string): Promise<void> {
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+
+    if (trimmed.startsWith('/')) {
+      this.events.emit({
+        type: 'command-result',
+        result: { kind: 'message', text: `unknown command: ${trimmed.split(/\s+/)[0]}`, level: 'warn' },
+      });
+      return;
+    }
+
+    if (this.turnActive) {
+      this.steering.push(trimmed);
+      this.events.emit({ type: 'status', level: 'info', message: 'message queued for the current turn' });
+      return;
+    }
+    await this.runUserTurn(trimmed);
+  }
+
+  private async runUserTurn(text: string): Promise<void> {
+    const run = async () => {
+      // Loop so steering input that arrived during the final step starts a
+      // follow-up turn without re-entering the turn chain (which would deadlock).
+      let next: string | null = text;
+      while (next !== null && !this.engineAbort.signal.aborted) {
+        this.turnActive = true;
+        const { controller } = this.linkTurnAbort();
+        try {
+          await this.stateRef.appendMessage(userMessage(next));
+          await runTurn({
+            state: this.stateRef,
+            events: this.events,
+            resolved: this.resolved,
+            tools: this.tools,
+            broker: this.broker,
+            config: this.config,
+            systemPrompt: this.systemPrompt,
+            signal: controller.signal,
+            steering: this.steering,
+            toolContext: this.buildToolContext(),
+          });
+          void this.maybeGenerateTitle(next);
+        } finally {
+          this.turnActive = false;
+          this.turnAbort = null;
+        }
+        const leftovers = this.steering.drain();
+        next = leftovers.length > 0 ? leftovers.join('\n') : null;
+      }
+    };
+    this.turnChain = this.turnChain.then(run, run);
+    await this.turnChain;
+  }
+
+  private linkTurnAbort(): { controller: AbortController } {
+    const controller = new AbortController();
+    if (this.engineAbort.signal.aborted) controller.abort();
+    else this.engineAbort.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    this.turnAbort = controller;
+    return { controller };
+  }
+
+  private buildToolContext(): ToolContext {
+    const profile = this.resolved.profile;
+    const usable =
+      profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - 900;
+    return {
+      cwd: this.cwd,
+      limits: {
+        maxToolResultTokens: profile.limits?.toolResultTokens ?? toolResultBudget(Math.max(usable, 4000)),
+        readLines: profile.limits?.readLines ?? 1000,
+      },
+      fileTracker: this.fileTracker,
+      saveArtifact: (prefix, content) => saveArtifact(this.cwd, this.sessionId, prefix, content),
+      setTodos: (todos) => {
+        void this.stateRef.setTodos(todos);
+        this.events.emit({ type: 'todos', todos });
+      },
+    };
+  }
+
+  /** One-shot title request after the first turn; silent on failure. */
+  private async maybeGenerateTitle(firstText: string): Promise<void> {
+    if (!this.config.sessionTitles || this.stateRef.title || this.store === null) return;
+    try {
+      let title = '';
+      const req = {
+        model: this.resolved.modelId,
+        system: 'Reply with a 3-8 word title for this coding session. Plain text only.',
+        messages: [userMessage(firstText.slice(0, 500))],
+        maxTokens: 24,
+      };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20_000);
+      try {
+        for await (const ev of this.resolved.adapter.stream(req, controller.signal)) {
+          if (ev.type === 'text') title += ev.delta;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      title = title.trim().replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').slice(0, 80);
+      if (title) await this.stateRef.setTitle(title);
+    } catch {
+      // titles are best-effort
+    }
+  }
+
+  cancel(): void {
+    this.turnAbort?.abort();
+  }
+
+  respondPermission(id: string, decision: PermissionDecision): boolean {
+    return this.broker.respond(id, decision);
+  }
+
+  async setMode(mode: PermissionMode): Promise<void> {
+    this.broker.setMode(mode);
+    await this.stateRef.setMode(mode);
+    await this.refreshSystemPrompt();
+    this.events.emit({ type: 'mode', mode });
+  }
+
+  async setModel(ref: string): Promise<void> {
+    this.resolved = this.registry.resolve(ref);
+    await this.stateRef.setModel(this.resolved.ref);
+    await this.refreshSystemPrompt();
+    this.events.emit({ type: 'model', model: this.resolved.ref });
+  }
+
+  async refreshSystemPrompt(): Promise<void> {
+    this.systemPrompt = await buildSystemPrompt({
+      cwd: this.cwd,
+      modelRef: this.resolved.ref,
+      profile: this.resolved.profile,
+      mode: this.stateRef.mode,
+    });
+  }
+
+  listSessions(): Promise<SessionSummary[]> {
+    return listSessions(this.cwd);
+  }
+
+  state(): EngineState {
+    return {
+      sessionId: this.sessionId,
+      cwd: this.cwd,
+      model: this.resolved.ref,
+      mode: this.stateRef.mode,
+      todos: this.stateRef.todos,
+      title: this.stateRef.title,
+      turnActive: this.turnActive,
+    };
+  }
+
+  get modelInfo(): ResolvedModel {
+    return this.resolved;
+  }
+
+  async dispose(): Promise<void> {
+    this.engineAbort.abort();
+    await this.store?.flush();
+  }
+}

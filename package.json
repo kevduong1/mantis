@@ -1,0 +1,44 @@
+{
+  "name": "mantis-code",
+  "version": "0.1.0",
+  "description": "Agentic coding harness tuned for small local LLMs",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "mantis": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "tsx src/cli.ts",
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "gallery": "tsx dev/gallery.ts",
+    "keyprobe": "tsx dev/keyprobe.ts"
+  },
+  "dependencies": {
+    "jsonrepair": "^3.13.0",
+    "tinyglobby": "^0.2.14",
+    "zod": "^4.0.0"
+  },
+  "optionalDependencies": {
+    "@vscode/ripgrep": "^1.15.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
