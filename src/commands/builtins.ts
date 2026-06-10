@@ -1,0 +1,163 @@
+import type { PermissionMode } from '../engine/events.js';
+import { estimateTokens } from '../util/tokens.js';
+import type { Command } from './types.js';
+
+/**
+ * Built-in slash commands (phase 3 set — /resume, /compact, /plan, /agents
+ * land with their subsystems). One file: each entry is small, data-like, and
+ * reads top-to-bottom like a menu.
+ */
+
+const help: Command = {
+  name: 'help',
+  description: 'list available commands',
+  run(api) {
+    const lines = api
+      .commands()
+      .map(({ name, description }) => `/${name.padEnd(12)} ${description}`)
+      .sort();
+    lines.push('', 'keys: enter send · \\+enter newline · esc cancel turn · ctrl+c clear/quit · /exit quit');
+    return { kind: 'message', text: lines.join('\n') };
+  },
+};
+
+const model: Command = {
+  name: 'model',
+  description: 'show or switch the model (/model ollama/qwen2.5-coder:14b)',
+  async run(api, args) {
+    if (args === '') {
+      const st = api.engineState();
+      const configured = new Set<string>([api.config.defaultModel, ...Object.keys(api.config.models)]);
+      configured.delete(st.model);
+      const lines = [
+        `current: ${st.model}`,
+        ...(configured.size > 0 ? ['known:', ...[...configured].map((m) => `  ${m}`)] : []),
+        'switch with /model <provider/model>',
+      ];
+      return { kind: 'message', text: lines.join('\n') };
+    }
+    await api.setModel(args);
+    return { kind: 'message', text: `model switched to ${api.engineState().model}` };
+  },
+};
+
+const MODES: PermissionMode[] = ['plan', 'ask', 'auto', 'yolo'];
+
+const permissions: Command = {
+  name: 'permissions',
+  aliases: ['mode'],
+  description: 'show or set the permission mode (ask/auto/yolo/plan)',
+  async run(api, args) {
+    if (args === '') {
+      const st = api.engineState();
+      return {
+        kind: 'message',
+        text: [
+          `mode: ${st.mode}`,
+          '  ask  — read-only and safe commands run; mutations ask',
+          '  auto — also auto-allows in-project writes and edits',
+          '  yolo — never asks (careful)',
+          '  plan — read-only investigation, then plan approval',
+          'set with /permissions <mode>',
+        ].join('\n'),
+      };
+    }
+    const target = args.split(/\s+/)[0] as PermissionMode;
+    if (!MODES.includes(target)) {
+      return { kind: 'message', level: 'warn', text: `unknown mode "${args}" — one of: ${MODES.join(', ')}` };
+    }
+    await api.setMode(target);
+    return { kind: 'message', text: `permission mode: ${target}` };
+  },
+};
+
+const config: Command = {
+  name: 'config',
+  description: 'view config, or /config set <key> <value> [--global]',
+  async run(api, args) {
+    const parts = args.split(/\s+/).filter((s) => s !== '');
+    if (parts[0] === 'set' && parts.length >= 3) {
+      const global = parts.includes('--global');
+      const keyPath = parts[1] as string;
+      const value = parts
+        .slice(2)
+        .filter((p) => p !== '--global')
+        .join(' ');
+      const file = await api.setConfigValue(global ? 'global' : 'project', keyPath, value);
+      return { kind: 'message', text: `set ${keyPath} = ${value} in ${file} (takes effect on restart)` };
+    }
+    const redacted = JSON.parse(JSON.stringify(api.config)) as Record<string, unknown>;
+    const providers = redacted.providers as Record<string, { apiKey?: string }> | undefined;
+    if (providers) {
+      for (const p of Object.values(providers)) {
+        if (p.apiKey) p.apiKey = '***';
+      }
+    }
+    return { kind: 'message', text: JSON.stringify(redacted, null, 2) };
+  },
+};
+
+const todos: Command = {
+  name: 'todos',
+  description: 'show the current task list',
+  run(api) {
+    const list = api.engineState().todos;
+    if (list.length === 0) return { kind: 'message', text: 'no todos' };
+    const glyph = { pending: '☐', in_progress: '◐', completed: '☑' } as const;
+    return {
+      kind: 'message',
+      text: list.map((t) => `${glyph[t.status]} ${t.content}`).join('\n'),
+    };
+  },
+};
+
+const newSession: Command = {
+  name: 'new',
+  aliases: ['clear'],
+  description: 'start a fresh session (current one stays on disk)',
+  async run(api) {
+    const { sessionId } = await api.newSession();
+    return { kind: 'message', text: `new session ${sessionId}` };
+  },
+};
+
+const sessions: Command = {
+  name: 'sessions',
+  description: 'list sessions for this project',
+  async run(api) {
+    const list = await api.listSessions();
+    if (list.length === 0) return { kind: 'message', text: 'no sessions yet' };
+    return { kind: 'session-list', sessions: list };
+  },
+};
+
+const context: Command = {
+  name: 'context',
+  description: 'show context usage',
+  run(api) {
+    const info = api.contextBreakdown?.();
+    if (!info) return { kind: 'message', text: 'context accounting not available yet' };
+    const pct = info.budgetTokens > 0 ? Math.round((info.usedTokens / info.budgetTokens) * 100) : 0;
+    const lines = [
+      `context: ~${info.usedTokens.toLocaleString()} of ${info.budgetTokens.toLocaleString()} usable tokens (${pct}%)`,
+      ...info.sections.map(([label, tokens]) => `  ${label.padEnd(14)} ~${tokens.toLocaleString()}`),
+    ];
+    return { kind: 'message', text: lines.join('\n') };
+  },
+};
+
+export const BUILTIN_COMMANDS: Command[] = [
+  help,
+  model,
+  permissions,
+  config,
+  todos,
+  newSession,
+  sessions,
+  context,
+];
+
+/** Rough estimator used by the /context stub until the ledger lands. */
+export function roughMessagesTokens(texts: string[]): number {
+  return texts.reduce((acc, t) => acc + estimateTokens(t) + 8, 0);
+}

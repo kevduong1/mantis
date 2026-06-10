@@ -1,0 +1,37 @@
+import type { MantisConfig } from '../config/schema.js';
+import type { CommandResult, PermissionMode, SessionSummary } from '../engine/events.js';
+import type { TodoItem } from '../engine/messages.js';
+
+/** Narrow engine facade commands run against (avoids engine↔commands cycle). */
+export interface CommandApi {
+  cwd: string;
+  config: MantisConfig;
+  engineState(): {
+    sessionId: string;
+    model: string;
+    mode: PermissionMode;
+    todos: TodoItem[];
+    title?: string;
+  };
+  setMode(mode: PermissionMode): Promise<void>;
+  setModel(ref: string): Promise<void>;
+  newSession(): Promise<{ sessionId: string }>;
+  listSessions(): Promise<SessionSummary[]>;
+  /** Wired in a later phase. */
+  resumeSession?(id: string): Promise<void>;
+  compact?(instructions?: string): Promise<void>;
+  contextBreakdown?(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> };
+  setAgentMaxConcurrency?(n: number): void;
+  setConfigValue(scope: 'global' | 'project', key: string, value: string): Promise<string>;
+  /** All registered commands (for /help and autocomplete). */
+  commands(): Array<{ name: string; description: string }>;
+}
+
+export interface Command {
+  name: string;
+  aliases?: string[];
+  description: string;
+  run(api: CommandApi, args: string): Promise<CommandResult> | CommandResult;
+}
+
+export type { CommandResult };

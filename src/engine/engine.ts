@@ -1,6 +1,11 @@
 import path from 'node:path';
+import { BUILTIN_COMMANDS } from '../commands/builtins.js';
+import { loadCustomCommands } from '../commands/custom.js';
+import { CommandRegistry } from '../commands/registry.js';
+import type { CommandApi } from '../commands/types.js';
 import { loadConfig, type DeepPartial } from '../config/load.js';
 import type { MantisConfig } from '../config/schema.js';
+import { setConfigValue } from '../config/write.js';
 import { PermissionBroker, type AskHandler } from '../permissions/broker.js';
 import { buildSystemPrompt } from '../prompts/system.js';
 import { ProviderRegistry, type AdapterFactory, type ResolvedModel } from '../providers/registry.js';
@@ -10,9 +15,13 @@ import { logPath, newSessionId, sessionPath } from '../session/paths.js';
 import { rebuildSession } from '../session/resume.js';
 import { SessionStore } from '../session/store.js';
 import { bashTool } from '../tools/bash.js';
+import { DefaultDiscovery, type FileDiscoveryBackend } from '../tools/discovery/index.js';
 import { editTool } from '../tools/edit.js';
+import { globTool } from '../tools/glob.js';
+import { grepTool } from '../tools/grep.js';
 import { readTool } from '../tools/read.js';
 import { ToolRegistry } from '../tools/registry.js';
+import { todoTool } from '../tools/todo.js';
 import { toolResultBudget } from '../tools/truncate.js';
 import type { ToolContext } from '../tools/types.js';
 import { writeTool } from '../tools/write.js';
@@ -121,6 +130,7 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
     permissionHandler: opts.permissionHandler,
   });
   if (hydrate) engine.stateRef.hydrate(hydrate);
+  await engine.loadCommands();
   await engine.refreshSystemPrompt();
 
   for (const w of warnings) engine.events.emit({ type: 'status', level: 'warn', message: w });
@@ -130,9 +140,8 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
 
 export class Engine {
   readonly events = new EventBus();
-  readonly stateRef: AgentState;
+  stateRef: AgentState;
   readonly cwd: string;
-  readonly sessionId: string;
 
   private config: MantisConfig;
   private registry: ProviderRegistry;
@@ -140,6 +149,8 @@ export class Engine {
   private store: SessionStore | null;
   private broker: PermissionBroker;
   private tools = new ToolRegistry();
+  private commands = new CommandRegistry();
+  private discovery: FileDiscoveryBackend = new DefaultDiscovery();
   private fileTracker = new FileTracker();
   private steering = new SteeringQueue();
   private engineAbort = new AbortController();
@@ -148,6 +159,7 @@ export class Engine {
   private turnActive = false;
   private systemPrompt = '';
   private resumed: boolean;
+  private currentSessionId: string;
 
   constructor(deps: {
     cwd: string;
@@ -164,13 +176,16 @@ export class Engine {
     this.config = deps.config;
     this.registry = deps.registry;
     this.resolved = deps.resolved;
-    this.sessionId = deps.sessionId;
+    this.currentSessionId = deps.sessionId;
     this.store = deps.store;
     this.resumed = deps.resumed;
     this.stateRef = new AgentState(deps.sessionId, deps.store, deps.mode, deps.resolved.ref);
 
     this.broker = new PermissionBroker({
       mode: deps.mode,
+      cwd: deps.cwd,
+      allow: deps.config.permissions.allow,
+      deny: deps.config.permissions.deny,
       askHandler: deps.permissionHandler,
       events: {
         onRequest: (request) => this.events.emit({ type: 'permission-request', request }),
@@ -182,6 +197,27 @@ export class Engine {
     this.tools.register(writeTool);
     this.tools.register(editTool);
     this.tools.register(bashTool);
+    this.tools.register(grepTool);
+    this.tools.register(globTool);
+    this.tools.register(todoTool);
+  }
+
+  get sessionId(): string {
+    return this.currentSessionId;
+  }
+
+  /** Registers built-in + user-defined commands (called by createEngine). */
+  async loadCommands(): Promise<void> {
+    this.commands = new CommandRegistry();
+    for (const cmd of BUILTIN_COMMANDS) this.commands.register(cmd);
+    for (const cmd of await loadCustomCommands(this.cwd)) {
+      if (!this.commands.get(cmd.name)) this.commands.register(cmd);
+    }
+  }
+
+  /** Command names + descriptions (UI autocomplete). */
+  commandList(): Array<{ name: string; description: string }> {
+    return this.commands.list();
   }
 
   on(fn: (ev: AgentEvent) => void): () => void {
@@ -202,19 +238,92 @@ export class Engine {
     if (trimmed === '') return;
 
     if (trimmed.startsWith('/')) {
-      this.events.emit({
-        type: 'command-result',
-        result: { kind: 'message', text: `unknown command: ${trimmed.split(/\s+/)[0]}`, level: 'warn' },
-      });
-      return;
+      const result = await this.commands.execute(trimmed, this.commandApi());
+      if (result === null) {
+        // not actually a command shape — treat as a prompt
+      } else if (result.kind === 'prompt') {
+        await this.dispatchPrompt(result.text);
+        return;
+      } else {
+        this.events.emit({ type: 'command-result', result });
+        return;
+      }
     }
 
+    await this.dispatchPrompt(trimmed);
+  }
+
+  private async dispatchPrompt(text: string): Promise<void> {
     if (this.turnActive) {
-      this.steering.push(trimmed);
+      this.steering.push(text);
       this.events.emit({ type: 'status', level: 'info', message: 'message queued for the current turn' });
       return;
     }
-    await this.runUserTurn(trimmed);
+    await this.runUserTurn(text);
+  }
+
+  private commandApi(): CommandApi {
+    return {
+      cwd: this.cwd,
+      config: this.config,
+      engineState: () => ({
+        sessionId: this.currentSessionId,
+        model: this.resolved.ref,
+        mode: this.stateRef.mode,
+        todos: this.stateRef.todos,
+        title: this.stateRef.title,
+      }),
+      setMode: (mode) => this.setMode(mode),
+      setModel: (ref) => this.setModel(ref),
+      newSession: () => this.newSession(),
+      listSessions: () => this.listSessions(),
+      setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
+      contextBreakdown: () => this.contextBreakdown(),
+      commands: () => this.commands.list(),
+    };
+  }
+
+  /** Rough context accounting until the real ledger lands (phase 4). */
+  private contextBreakdown(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> } {
+    const profile = this.resolved.profile;
+    const system = estimateTokens(this.systemPrompt);
+    const toolSchemas = 900;
+    const messages = this.stateRef.messages.reduce(
+      (acc, m) => acc + estimateTokens(typeof m.content === 'string' ? m.content : '') + 8,
+      0,
+    );
+    const budget = profile.contextWindow - profile.maxOutputTokens;
+    return {
+      usedTokens: system + toolSchemas + messages,
+      budgetTokens: budget,
+      sections: [
+        ['system prompt', system],
+        ['tool schemas', toolSchemas],
+        ['messages', messages],
+      ],
+    };
+  }
+
+  /** Start a fresh session; the previous transcript stays on disk. */
+  async newSession(): Promise<{ sessionId: string }> {
+    await this.store?.flush();
+    const sessionId = newSessionId();
+    this.currentSessionId = sessionId;
+    this.store = new SessionStore(sessionPath(this.cwd, sessionId));
+    await this.store.append({
+      t: 'meta',
+      v: 1,
+      id: sessionId,
+      cwd: this.cwd,
+      model: this.resolved.ref,
+      createdAt: new Date().toISOString(),
+      engine: 'mantis@0.1.0',
+    });
+    this.stateRef = new AgentState(sessionId, this.store, this.stateRef.mode, this.resolved.ref);
+    this.fileTracker = new FileTracker();
+    this.events.emit({ type: 'session', sessionId, model: this.resolved.ref, cwd: this.cwd, resumed: false });
+    this.events.emit({ type: 'todos', todos: [] });
+    return { sessionId };
   }
 
   private async runUserTurn(text: string): Promise<void> {
@@ -271,7 +380,8 @@ export class Engine {
         readLines: profile.limits?.readLines ?? 1000,
       },
       fileTracker: this.fileTracker,
-      saveArtifact: (prefix, content) => saveArtifact(this.cwd, this.sessionId, prefix, content),
+      discovery: this.discovery,
+      saveArtifact: (prefix, content) => saveArtifact(this.cwd, this.currentSessionId, prefix, content),
       setTodos: (todos) => {
         void this.stateRef.setTodos(todos);
         this.events.emit({ type: 'todos', todos });
@@ -334,6 +444,7 @@ export class Engine {
       modelRef: this.resolved.ref,
       profile: this.resolved.profile,
       mode: this.stateRef.mode,
+      toolNames: this.tools.profileToolNames(this.resolved.profile),
     });
   }
 

@@ -1,6 +1,6 @@
 import type { PermissionMode } from '../engine/events.js';
 import type { ModelProfile } from '../providers/profiles.js';
-import { CORE_PROMPT, PLAN_MODE_ADDENDUM, SUBAGENT_CORE_PROMPT } from './core.js';
+import { buildCorePrompt, PLAN_MODE_ADDENDUM, SUBAGENT_CORE_PROMPT } from './core.js';
 import { buildEnvBlock } from './env.js';
 import { loadProjectDoc } from './project-doc.js';
 
@@ -9,6 +9,8 @@ export interface SystemPromptOptions {
   modelRef: string;
   profile: ModelProfile;
   mode: PermissionMode;
+  /** Names of tools actually exposed to this model (tunes the core prompt). */
+  toolNames?: string[];
   /** Subagents get the smaller core + their agent-type body. */
   subagent?: { body: string };
 }
@@ -24,7 +26,7 @@ export async function buildSystemPrompt(opts: SystemPromptOptions): Promise<stri
     parts.push(SUBAGENT_CORE_PROMPT);
     if (opts.subagent.body.trim()) parts.push(opts.subagent.body.trim());
   } else {
-    parts.push(CORE_PROMPT);
+    parts.push(buildCorePrompt({ toolNames: opts.toolNames ?? [] }));
   }
 
   parts.push(await buildEnvBlock(opts.cwd, opts.modelRef));

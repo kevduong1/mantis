@@ -1,14 +1,16 @@
-import type { AgentEvent, PermissionDecision } from '../engine/events.js';
+import type { AgentEvent, PermissionDecision, SessionSummary } from '../engine/events.js';
 import type { TodoItem } from '../engine/messages.js';
-import { Editor } from '../tui/components/editor.js';
+import type { CompletionProvider } from '../tui/components/autocomplete.js';
 import { Spinner } from '../tui/components/spinner.js';
 import type { Key } from '../tui/term/keys.js';
 import { wrapAnsi } from '../tui/text/wrap.js';
 import { TUI, type LiveHandle } from '../tui/tui.js';
 import type { HistoryStore } from './history.js';
 import { AssistantStreamView } from './views/assistant-stream.js';
+import { InputBox } from './views/input-box.js';
 import { PermissionPrompt } from './views/permission.js';
 import { StatusBar } from './views/status-bar.js';
+import { TodoPanel } from './views/todo-panel.js';
 import { ToolCallView, toolResultLines } from './views/tool-call.js';
 
 /** Structural slice of Engine the controller needs (gallery fakes this). */
@@ -18,15 +20,18 @@ export interface ControllerEngine {
   cancel(): void;
   respondPermission(id: string, decision: PermissionDecision): boolean;
   state(): { model: string; mode: string; turnActive: boolean; todos: TodoItem[]; sessionId: string };
+  commandList?(): Array<{ name: string; description: string }>;
   dispose(): Promise<void>;
 }
 
 /** Maps engine events onto TUI components and owns the global key policy. */
 export class AppController {
   private tui: TUI;
-  private editor: Editor;
+  private inputBox: InputBox;
   private statusBar = new StatusBar();
-  private editorHandle!: LiveHandle;
+  private todoPanel = new TodoPanel();
+  private todoHandle: LiveHandle | null = null;
+  private inputHandle!: LiveHandle;
   private statusHandle!: LiveHandle;
 
   private stream: { view: AssistantStreamView; handle: LiveHandle } | null = null;
@@ -41,15 +46,35 @@ export class AppController {
     opts: { tui?: TUI; history?: HistoryStore } = {},
   ) {
     this.tui = opts.tui ?? new TUI();
-    this.editor = new Editor({
+    this.inputBox = new InputBox({
       onSubmit: (text) => this.submit(text),
       history: opts.history,
       placeholder: 'describe a task… (/help for commands)',
+      providers: [this.slashCommandProvider()],
     });
   }
 
+  private get editor() {
+    return this.inputBox.editor;
+  }
+
+  private slashCommandProvider(): CompletionProvider {
+    return {
+      match: (before, lineIndex) => {
+        if (lineIndex !== 0) return null;
+        const m = /^\/([a-zA-Z0-9_-]*)$/.exec(before);
+        return m ? { start: 0, query: m[1] as string } : null;
+      },
+      complete: (query) => {
+        const commands = this.engine.commandList?.() ?? [];
+        void query;
+        return commands.map((c) => ({ value: `/${c.name} `, label: `/${c.name}`, detail: c.description }));
+      },
+    };
+  }
+
   start(): void {
-    this.editorHandle = this.tui.addLive(this.editor, { focus: true });
+    this.inputHandle = this.tui.addLive(this.inputBox, { focus: true });
     this.statusHandle = this.tui.addLive(this.statusBar);
     const st = this.engine.state();
     this.statusBar.update({ model: st.model, mode: st.mode });
@@ -77,11 +102,12 @@ export class AppController {
 
   private submit(text: string): void {
     const t = this.tui.theme;
-    if (text.startsWith('/')) {
-      this.tui.commit(['', ...wrapAnsi(t.userEcho(`${t.glyphs.promptArrow} ${text}`), this.tui.width)]);
-    } else {
-      this.tui.commit(['', ...wrapAnsi(t.userEcho(`${t.glyphs.promptArrow} ${text}`), this.tui.width)]);
+    const trimmed = text.trim();
+    if (trimmed === '/exit' || trimmed === '/quit') {
+      void this.quit();
+      return;
     }
+    this.tui.commit(['', ...wrapAnsi(t.userEcho(`${t.glyphs.promptArrow} ${text}`), this.tui.width)]);
     this.engine.handleInput(text).catch((err) => {
       this.commitError(err instanceof Error ? err.message : String(err));
     });
@@ -184,7 +210,7 @@ export class AppController {
         const view = new PermissionPrompt(ev.request, (decision) => {
           this.engine.respondPermission(ev.request.id, decision);
         });
-        const handle = this.tui.addLive(view, { before: this.editor, focus: true });
+        const handle = this.tui.addLive(view, { before: this.inputBox, focus: true });
         this.permission = { id: ev.request.id, handle, view };
         break;
       }
@@ -211,9 +237,28 @@ export class AppController {
         if (ev.result.kind === 'message') {
           const style = ev.result.level === 'error' ? t.error : ev.result.level === 'warn' ? t.warning : t.dim;
           this.tui.commit(wrapAnsi(style(ev.result.text), this.tui.width));
+        } else if (ev.result.kind === 'session-list') {
+          this.tui.commit(this.renderSessionList(ev.result.sessions));
         }
         break;
       }
+
+      case 'todos': {
+        this.todoPanel.setTodos(ev.todos);
+        if (this.todoPanel.isEmpty) {
+          this.todoHandle?.remove();
+          this.todoHandle = null;
+        } else if (!this.todoHandle) {
+          this.todoHandle = this.tui.addLive(this.todoPanel, { before: this.inputBox });
+        }
+        this.tui.invalidate();
+        break;
+      }
+
+      case 'session':
+        this.statusBar.update({ model: ev.model });
+        this.tui.commit([t.dim(`${t.glyphs.bullet} session ${ev.sessionId}`)]);
+        break;
 
       case 'context':
         this.statusBar.update({ contextPct: ev.ratio });
@@ -255,7 +300,9 @@ export class AppController {
   private ensureStream(): { view: AssistantStreamView; handle: LiveHandle } {
     if (!this.stream) {
       const view = new AssistantStreamView();
-      const handle = this.tui.addLive(view, { before: firstToolViewOr(this.toolViews, this.spinner?.view ?? this.editor) });
+      const handle = this.tui.addLive(view, {
+        before: firstToolViewOr(this.toolViews, this.spinner?.view ?? this.inputBox),
+      });
       this.stream = { view, handle };
     }
     return this.stream;
@@ -267,8 +314,21 @@ export class AppController {
       return;
     }
     const view = new Spinner(label);
-    const handle = this.tui.addLive(view, { before: this.editor });
+    const handle = this.tui.addLive(view, { before: this.inputBox });
     this.spinner = { view, handle };
+  }
+
+  private renderSessionList(sessions: SessionSummary[]): string[] {
+    const t = this.tui.theme;
+    const out = [t.accent(`sessions (${sessions.length})`)];
+    for (const s of sessions.slice(0, 15)) {
+      const when = s.modifiedAt.slice(0, 16).replace('T', ' ');
+      const label = s.title ?? s.preview ?? '(empty)';
+      out.push(`  ${t.dim(when)}  ${label.slice(0, 60)} ${t.dim(s.id)}`);
+    }
+    if (sessions.length > 15) out.push(t.dim(`  +${sessions.length - 15} more`));
+    out.push(t.dim('resume with: mantis --resume <id> (in-app /resume picker coming soon)'));
+    return out;
   }
 
   private unmountSpinner(): void {

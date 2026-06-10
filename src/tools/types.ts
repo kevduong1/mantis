@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { FileTracker } from '../engine/file-tracker.js';
 import type { TodoItem } from '../engine/messages.js';
+import type { FileDiscoveryBackend } from './discovery/types.js';
 
 export interface ToolLimits {
   /** Token budget for a single tool result (derived from the model's window). */
@@ -13,6 +14,7 @@ export interface ToolContext {
   cwd: string;
   limits: ToolLimits;
   fileTracker: FileTracker;
+  discovery?: FileDiscoveryBackend;
   /** Persist oversized output; returns the artifact path. */
   saveArtifact(prefix: string, content: string): Promise<string>;
   /** Live output streaming (bash). */
