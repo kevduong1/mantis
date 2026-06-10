@@ -1,11 +1,9 @@
 import readline from 'node:readline/promises';
-import { createEngine } from './engine/engine.js';
-import type { AgentEvent, PermissionRequest, PermissionDecision } from './engine/events.js';
-
-/**
- * Phase-1 CLI: minimal readline REPL over the headless engine.
- * Replaced by the custom TUI in phase 2 (kept as --plain fallback).
- */
+import { AppController } from './app/controller.js';
+import { HistoryStore } from './app/history.js';
+import { createEngine, type Engine } from './engine/engine.js';
+import type { AgentEvent, PermissionDecision, PermissionRequest } from './engine/events.js';
+import { historyPath } from './session/paths.js';
 
 const VERSION = '0.1.0';
 
@@ -14,12 +12,13 @@ interface CliArgs {
   resume?: string;
   yolo: boolean;
   plan: boolean;
+  plain: boolean;
   headless?: string;
   cwd?: string;
 }
 
 function parseArgs(argv: string[]): CliArgs | 'version' | 'help' {
-  const args: CliArgs = { yolo: false, plan: false };
+  const args: CliArgs = { yolo: false, plan: false, plain: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
     switch (a) {
@@ -47,6 +46,9 @@ function parseArgs(argv: string[]): CliArgs | 'version' | 'help' {
       case '--plan':
         args.plan = true;
         break;
+      case '--plain':
+        args.plain = true;
+        break;
       case '--headless':
       case '-p':
         args.headless = argv[++i];
@@ -56,7 +58,6 @@ function parseArgs(argv: string[]): CliArgs | 'version' | 'help' {
         break;
       default:
         if (!a.startsWith('-') && args.headless === undefined) {
-          // bare arg after flags = headless prompt
           args.headless = a;
         }
     }
@@ -75,16 +76,10 @@ options:
   -p, --headless <txt>  run one prompt non-interactively and exit
       --yolo            skip all permission prompts
       --plan            start in plan mode
+      --plain           plain readline UI instead of the TUI
       --cwd <dir>       working directory
   -v, --version         print version
   -h, --help            this help`;
-
-// minimal ANSI helpers (the real styling system arrives with the TUI)
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
-const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
-const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
-const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
 
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
@@ -97,13 +92,51 @@ async function main(): Promise<void> {
     return;
   }
 
-  const headless = parsed.headless !== undefined;
-  const rl = headless
-    ? null
-    : readline.createInterface({ input: process.stdin, output: process.stdout });
+  const useTui = parsed.headless === undefined && !parsed.plain && process.stdout.isTTY === true;
+  if (useTui) {
+    await runTui(parsed);
+  } else {
+    await runPlain(parsed);
+  }
+}
+
+// ---- TUI mode -----------------------------------------------------------------
+
+async function runTui(args: CliArgs): Promise<void> {
+  let engine: Engine;
+  try {
+    engine = await createEngine({
+      cwd: args.cwd,
+      model: args.model,
+      resume: args.resume,
+      mode: args.yolo ? 'yolo' : args.plan ? 'plan' : undefined,
+      // no permissionHandler: asks flow through events → PermissionPrompt
+    });
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+    return;
+  }
+  const controller = new AppController(engine, { history: new HistoryStore(historyPath()) });
+  controller.start();
+  // the controller owns the process from here (quit() exits)
+  await new Promise(() => {});
+}
+
+// ---- plain / headless mode -------------------------------------------------------
+
+const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
+const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
+const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
+const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
+const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
+
+async function runPlain(args: CliArgs): Promise<void> {
+  const headless = args.headless !== undefined;
+  const rl = headless ? null : readline.createInterface({ input: process.stdin, output: process.stdout });
 
   const permissionHandler =
-    parsed.yolo || headless
+    args.yolo || headless
       ? async (): Promise<PermissionDecision> => ({ behavior: 'allow' })
       : async (req: PermissionRequest): Promise<PermissionDecision> => {
           if (req.detail && req.detail !== req.summary) console.log(dim(req.detail));
@@ -115,13 +148,13 @@ async function main(): Promise<void> {
           return { behavior: c === 'y' || c === 'yes' ? 'allow' : 'deny' };
         };
 
-  let engine;
+  let engine: Engine;
   try {
     engine = await createEngine({
-      cwd: parsed.cwd,
-      model: parsed.model,
-      resume: parsed.resume,
-      mode: parsed.yolo ? 'yolo' : parsed.plan ? 'plan' : undefined,
+      cwd: args.cwd,
+      model: args.model,
+      resume: args.resume,
+      mode: args.yolo ? 'yolo' : args.plan ? 'plan' : undefined,
       permissionHandler,
     });
   } catch (err) {
@@ -131,21 +164,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  let streamedThisStep = false;
   let lastWasDelta = false;
-  const render = (ev: AgentEvent): void => {
+  engine.on((ev: AgentEvent) => {
     switch (ev.type) {
       case 'text-delta':
         process.stdout.write(ev.text);
-        streamedThisStep = true;
         lastWasDelta = true;
         break;
       case 'assistant':
+      case 'turn-end':
         if (lastWasDelta) {
           process.stdout.write('\n');
           lastWasDelta = false;
         }
-        streamedThisStep = false;
         break;
       case 'tool-start': {
         const argText = JSON.stringify(ev.call.args);
@@ -154,8 +185,7 @@ async function main(): Promise<void> {
       }
       case 'tool-end': {
         const mark = ev.result.isError ? red('✗') : green('✓');
-        const preview = ev.result.content.split('\n')[0]?.slice(0, 100) ?? '';
-        console.log(`${mark} ${dim(preview)}`);
+        console.log(`${mark} ${dim(ev.result.content.split('\n')[0]?.slice(0, 100) ?? '')}`);
         break;
       }
       case 'status':
@@ -164,25 +194,16 @@ async function main(): Promise<void> {
       case 'error':
         console.log(red(`error: ${ev.message}`));
         break;
-      case 'turn-end':
-        if (lastWasDelta) {
-          process.stdout.write('\n');
-          lastWasDelta = false;
-        }
-        break;
       default:
         break;
     }
-  };
-  engine.on(render);
+  });
 
   const st = engine.state();
   if (!headless) {
     console.log(dim(`mantis ${VERSION} · ${st.model} · session ${st.sessionId} · mode ${st.mode}`));
-    console.log(dim(`cwd ${st.cwd}`));
   }
 
-  // Esc-like interrupt: first Ctrl+C cancels the active turn, second exits.
   let lastSigint = 0;
   process.on('SIGINT', () => {
     const now = Date.now();
@@ -196,7 +217,7 @@ async function main(): Promise<void> {
   });
 
   if (headless) {
-    await engine.handleInput(parsed.headless as string);
+    await engine.handleInput(args.headless as string);
     await engine.dispose();
     return;
   }
@@ -207,14 +228,13 @@ async function main(): Promise<void> {
     try {
       line = await repl.question(`\n${cyan('mantis>')} `);
     } catch {
-      break; // closed (ctrl+d)
+      break;
     }
     const text = line.trim();
     if (text === '') continue;
     if (text === '/exit' || text === '/quit' || text === 'exit') break;
     await engine.handleInput(text);
   }
-
   repl.close();
   await engine.dispose();
 }
