@@ -1,5 +1,6 @@
 import { resolveApiKey } from '../config/load.js';
 import type { MantisConfig } from '../config/schema.js';
+import { AnthropicAdapter } from './anthropic.js';
 import { OpenAICompatAdapter } from './openai-compat.js';
 import { effectiveToolProfile, resolveProfile, type ModelProfile } from './profiles.js';
 import type { ProviderAdapter } from './types.js';
@@ -64,9 +65,13 @@ export class ProviderRegistry {
         break;
       }
       case 'anthropic':
-        throw new Error(
-          `provider "${providerId}" uses the native Anthropic adapter, which is not wired up yet — use an openai-compat provider for now`,
-        );
+        adapter = new AnthropicAdapter({
+          id: providerId,
+          baseUrl: entry.baseUrl,
+          apiKey: resolveApiKey(entry),
+          headers: entry.headers,
+        });
+        break;
     }
     this.adapters.set(providerId, adapter);
     return adapter;

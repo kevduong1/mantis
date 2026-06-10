@@ -36,8 +36,8 @@ export class ToolRegistry {
     return wanted.filter((name) => this.tools.has(name));
   }
 
-  /** Wire-format tool list for a request, filtered by profile and mode. */
-  wireTools(profile: ModelProfile, mode: PermissionMode): WireTool[] {
+  /** Tool names actually exposed for a profile + mode (plan filters mutations). */
+  exposedToolNames(profile: ModelProfile, mode: PermissionMode): string[] {
     let names = this.profileToolNames(profile);
     if (mode === 'plan') {
       names = names.filter((n) => PLAN_MODE_TOOLS.has(n));
@@ -45,7 +45,12 @@ export class ToolRegistry {
     } else {
       names = names.filter((n) => n !== 'exit_plan_mode');
     }
-    return names.map((name) => this.toWireTool(this.tools.get(name) as ToolDef));
+    return names;
+  }
+
+  /** Wire-format tool list for a request, filtered by profile and mode. */
+  wireTools(profile: ModelProfile, mode: PermissionMode): WireTool[] {
+    return this.exposedToolNames(profile, mode).map((name) => this.toWireTool(this.tools.get(name) as ToolDef));
   }
 
   private toWireTool(def: ToolDef): WireTool {

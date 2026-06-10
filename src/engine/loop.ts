@@ -364,15 +364,18 @@ async function executeSingleCall(rt: TurnRuntime, call: ToolCall): Promise<ToolR
   }
 
   const def = rt.tools.get(call.name);
-  const exposed = new Set(rt.tools.profileToolNames(rt.resolved.profile));
+  const exposed = new Set(rt.tools.exposedToolNames(rt.resolved.profile, rt.state.mode));
   if (!def || !exposed.has(call.name)) {
     const available = [...exposed].join(', ');
-    const hint = def ? '' : suggestToolName(call.name, [...exposed]);
-    return finish(
-      toolResultMessage(call, `Unknown tool "${call.name}".${hint} Available tools: ${available}.`, {
-        isError: true,
-      }),
-    );
+    let message: string;
+    if (def && rt.state.mode === 'plan') {
+      message = `${call.name} is not available in plan mode. Finish the plan and call exit_plan_mode first. Available tools: ${available}.`;
+    } else if (def) {
+      message = `${call.name} is not available for this model profile. Available tools: ${available}.`;
+    } else {
+      message = `Unknown tool "${call.name}".${suggestToolName(call.name, [...exposed])} Available tools: ${available}.`;
+    }
+    return finish(toolResultMessage(call, message, { isError: true }));
   }
 
   const parsed = def.schema.safeParse(call.args);

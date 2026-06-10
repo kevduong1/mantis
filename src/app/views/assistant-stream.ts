@@ -1,10 +1,10 @@
 import type { Component, RenderContext } from '../../tui/components/component.js';
-import { wrapAnsi } from '../../tui/text/wrap.js';
+import { renderMarkdown } from '../../tui/markdown/markdown.js';
 
 /**
- * Live view of the currently streaming assistant message. Rendered fresh
- * each frame; the controller commits the final text to scrollback and
- * removes this view when the message completes.
+ * Live view of the currently streaming assistant message. The partial buffer
+ * is re-rendered as markdown each frame (cheap at chat sizes); the controller
+ * commits the final render to scrollback and removes this view.
  */
 export class AssistantStreamView implements Component {
   private buffer = '';
@@ -19,9 +19,6 @@ export class AssistantStreamView implements Component {
 
   render(ctx: RenderContext): string[] {
     if (this.buffer === '') return [];
-    // Plain text for now (the markdown renderer lands in a later phase) —
-    // strip carriage returns so partial progress bars don't smear.
-    const clean = this.buffer.replace(/\r/g, '');
-    return wrapAnsi(clean, ctx.width);
+    return renderMarkdown(this.buffer.replace(/\r/g, ''), ctx.width, ctx.theme);
   }
 }

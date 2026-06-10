@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BUILTIN_COMMANDS } from '../commands/builtins.js';
 import { loadCustomCommands } from '../commands/custom.js';
@@ -12,7 +13,7 @@ import { buildSystemPrompt } from '../prompts/system.js';
 import { ProviderRegistry, type AdapterFactory, type ResolvedModel } from '../providers/registry.js';
 import { saveArtifact } from '../session/artifacts.js';
 import { listSessions } from '../session/list.js';
-import { logPath, newSessionId, sessionPath } from '../session/paths.js';
+import { logPath, newSessionId, planPath, sessionPath } from '../session/paths.js';
 import { rebuildSession } from '../session/resume.js';
 import { SessionStore } from '../session/store.js';
 import { bashTool } from '../tools/bash.js';
@@ -20,12 +21,15 @@ import { DefaultDiscovery, type FileDiscoveryBackend } from '../tools/discovery/
 import { editTool } from '../tools/edit.js';
 import { globTool } from '../tools/glob.js';
 import { grepTool } from '../tools/grep.js';
+import { exitPlanModeTool } from '../tools/plan.js';
 import { readTool } from '../tools/read.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { todoTool } from '../tools/todo.js';
 import { toolResultBudget } from '../tools/truncate.js';
 import type { ToolContext } from '../tools/types.js';
 import { writeTool } from '../tools/write.js';
+import { ensureDir } from '../util/fsx.js';
+import { shortId } from '../util/ids.js';
 import { initLog, log } from '../util/log.js';
 import { estimateTokens } from '../util/tokens.js';
 import { AgentState } from './agent.js';
@@ -165,6 +169,8 @@ export class Engine {
   private systemPrompt = '';
   private resumed: boolean;
   private currentSessionId: string;
+  /** Mode to restore when leaving plan mode. */
+  private prePlanMode: PermissionMode | null = null;
 
   constructor(deps: {
     cwd: string;
@@ -205,6 +211,7 @@ export class Engine {
     this.tools.register(grepTool);
     this.tools.register(globTool);
     this.tools.register(todoTool);
+    this.tools.register(exitPlanModeTool);
 
     this.compaction = this.makeCompactionController();
   }
@@ -311,6 +318,7 @@ export class Engine {
       setModel: (ref) => this.setModel(ref),
       newSession: () => this.newSession(),
       listSessions: () => this.listSessions(),
+      resumeSession: (id) => this.resumeSession(id),
       setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
       contextBreakdown: () => this.contextBreakdown(),
       compact: (instructions) => this.compact(instructions),
@@ -431,7 +439,46 @@ export class Engine {
         void this.stateRef.setTodos(todos);
         this.events.emit({ type: 'todos', todos });
       },
+      submitPlan: (plan) => this.submitPlan(plan),
     };
+  }
+
+  /** exit_plan_mode flow: persist the plan, raise approval, switch modes. */
+  private async submitPlan(plan: string): Promise<string> {
+    const file = planPath(this.cwd, this.currentSessionId);
+    await ensureDir(path.dirname(file));
+    await fs.writeFile(file, plan, 'utf8');
+    await this.store?.append({ t: 'plan', ts: Date.now(), path: file, status: 'created' });
+    this.events.emit({ type: 'plan', phase: 'submitted', path: file });
+
+    const decision = await this.broker.ask(
+      {
+        id: shortId(8),
+        kind: 'plan',
+        summary: 'approve this plan?',
+        detail: plan,
+        options: [
+          { id: 'allow', label: 'Approve' },
+          { id: 'allow-always', label: 'Approve + auto-accept edits' },
+          { id: 'deny', label: 'Keep planning' },
+        ],
+      },
+      this.turnAbort?.signal ?? this.engineAbort.signal,
+    );
+
+    if (decision.behavior === 'allow') {
+      const nextMode: PermissionMode = decision.remember ? 'auto' : this.prePlanMode ?? 'ask';
+      this.prePlanMode = null;
+      await this.setMode(nextMode);
+      await this.store?.append({ t: 'plan', ts: Date.now(), path: file, status: 'approved' });
+      this.events.emit({ type: 'plan', phase: 'approved', path: file });
+      return `Plan approved (saved to ${file}). Implement it now.`;
+    }
+
+    await this.store?.append({ t: 'plan', ts: Date.now(), path: file, status: 'rejected' });
+    this.events.emit({ type: 'plan', phase: 'rejected', path: file, feedback: decision.feedback });
+    const feedback = decision.feedback && decision.feedback !== 'cancelled' ? ` Feedback: ${decision.feedback}` : '';
+    return `Plan not approved.${feedback} Revise the plan based on what you know and call exit_plan_mode again, or ask the user what to change.`;
   }
 
   /** One-shot title request after the first turn; silent on failure. */
@@ -470,10 +517,60 @@ export class Engine {
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (mode === 'plan' && this.stateRef.mode !== 'plan') {
+      this.prePlanMode = this.stateRef.mode;
+    }
     this.broker.setMode(mode);
     await this.stateRef.setMode(mode);
     await this.refreshSystemPrompt();
     this.events.emit({ type: 'mode', mode });
+  }
+
+  /** Switch to another session in place (used by /resume). */
+  async resumeSession(id: string): Promise<void> {
+    if (this.turnActive) throw new Error('cannot switch sessions while a turn is running');
+    const sessions = await listSessions(this.cwd);
+    const target = sessions.find((s) => s.id === id || s.id.endsWith(id));
+    if (!target) throw new Error(`session "${id}" not found`);
+    if (target.id === this.currentSessionId) return;
+
+    await this.store?.flush();
+    const { entries, warnings } = await SessionStore.read(target.path);
+    const rebuilt = rebuildSession(entries);
+
+    this.currentSessionId = target.id;
+    this.store = new SessionStore(target.path);
+    this.stateRef = new AgentState(target.id, this.store, rebuilt.mode ?? this.stateRef.mode, this.resolved.ref);
+    this.stateRef.hydrate({
+      messages: rebuilt.messages,
+      msgIds: rebuilt.msgIds,
+      todos: rebuilt.todos,
+      nextMsgSeq: rebuilt.nextMsgSeq,
+      title: rebuilt.title,
+    });
+    if (rebuilt.model) {
+      try {
+        this.resolved = this.registry.resolve(rebuilt.model);
+      } catch {
+        // keep the current model when the session's model is gone
+      }
+    }
+    this.fileTracker = new FileTracker();
+    this.compaction = this.makeCompactionController();
+    this.broker.setMode(this.stateRef.mode);
+    await this.refreshSystemPrompt();
+
+    for (const w of warnings) this.events.emit({ type: 'status', level: 'warn', message: w });
+    this.events.emit({
+      type: 'session',
+      sessionId: target.id,
+      model: this.resolved.ref,
+      cwd: this.cwd,
+      resumed: true,
+    });
+    this.events.emit({ type: 'todos', todos: this.stateRef.todos });
+    this.events.emit({ type: 'model', model: this.resolved.ref });
+    this.events.emit({ type: 'mode', mode: this.stateRef.mode });
   }
 
   async setModel(ref: string): Promise<void> {

@@ -1,6 +1,7 @@
 import type { PermissionDecision, PermissionRequest } from '../../engine/events.js';
 import type { Component, RenderContext } from '../../tui/components/component.js';
 import { SelectList } from '../../tui/components/select-list.js';
+import { renderMarkdown } from '../../tui/markdown/markdown.js';
 import type { Key } from '../../tui/term/keys.js';
 import { truncateAnsi, wrapAnsi } from '../../tui/text/wrap.js';
 
@@ -45,16 +46,33 @@ export class PermissionPrompt implements Component {
 
   render(ctx: RenderContext): string[] {
     const t = ctx.theme;
+    const isPlan = this.request.kind === 'plan';
     const out: string[] = [];
-    out.push(truncateAnsi(t.warning(`● permission: ${this.request.summary}`), ctx.width));
+    out.push(
+      truncateAnsi(t.warning(`● ${isPlan ? 'plan ready' : `permission: ${this.request.summary}`}`), ctx.width),
+    );
     if (this.request.detail && this.request.detail !== this.request.summary) {
-      const detailLines = this.request.detail.split('\n').slice(0, 6);
-      for (const line of detailLines) {
-        out.push(...wrapAnsi(t.dim(`  ${line}`), ctx.width).slice(0, 2));
+      if (isPlan) {
+        const rendered = renderMarkdown(this.request.detail, Math.max(20, ctx.width - 2), ctx.theme);
+        const maxLines = 16;
+        out.push(...rendered.slice(0, maxLines).map((l) => `  ${l}`));
+        if (rendered.length > maxLines) {
+          out.push(t.dim(`  … ${rendered.length - maxLines} more lines (saved to the plan file)`));
+        }
+      } else {
+        const detailLines = this.request.detail.split('\n').slice(0, 6);
+        for (const line of detailLines) {
+          out.push(...wrapAnsi(t.dim(`  ${line}`), ctx.width).slice(0, 2));
+        }
       }
     }
     out.push(...this.list.render(ctx));
-    out.push(truncateAnsi(t.dim('  y allow · n deny · a always · esc deny'), ctx.width));
+    out.push(
+      truncateAnsi(
+        t.dim(isPlan ? '  enter/y approve · n keep planning · arrows choose' : '  y allow · n deny · a always · esc deny'),
+        ctx.width,
+      ),
+    );
     return out;
   }
 }

@@ -131,6 +131,48 @@ const sessions: Command = {
   },
 };
 
+const resume: Command = {
+  name: 'resume',
+  description: 'resume a session (/resume picks from a list)',
+  async run(api, args) {
+    if (!api.resumeSession) return { kind: 'message', level: 'warn', text: 'resume not available' };
+    if (args === '') {
+      const list = await api.listSessions();
+      if (list.length === 0) return { kind: 'message', text: 'no sessions yet' };
+      return { kind: 'session-list', sessions: list };
+    }
+    await api.resumeSession(args.split(/\s+/)[0] as string);
+    return { kind: 'noop' };
+  },
+};
+
+const plan: Command = {
+  name: 'plan',
+  description: 'enter plan mode (read-only investigation, then approval)',
+  async run(api, args) {
+    if (args === 'off') {
+      await api.setMode('ask');
+      return { kind: 'message', text: 'left plan mode (mode: ask)' };
+    }
+    await api.setMode('plan');
+    return {
+      kind: 'message',
+      text: 'plan mode on — the agent can only read and search; it will submit a plan for approval',
+    };
+  },
+};
+
+const init: Command = {
+  name: 'init',
+  description: 'analyze the repo and generate a MANTIS.md project doc',
+  run() {
+    return {
+      kind: 'prompt',
+      text: `Inspect this repository (package/build files, directory layout, README) using read/glob/grep, then write a MANTIS.md file of at most 40 lines covering: what the project is, how to build/test/run it, the key directories and what lives in each, and any conventions an agent must follow when editing. Create the file with the write tool, then stop.`,
+    };
+  },
+};
+
 const context: Command = {
   name: 'context',
   description: 'show context usage',
@@ -169,6 +211,9 @@ export const BUILTIN_COMMANDS: Command[] = [
   todos,
   newSession,
   sessions,
+  resume,
+  plan,
+  init,
   context,
   compact,
 ];

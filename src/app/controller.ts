@@ -1,7 +1,9 @@
 import type { AgentEvent, PermissionDecision, SessionSummary } from '../engine/events.js';
 import type { TodoItem } from '../engine/messages.js';
 import type { CompletionProvider } from '../tui/components/autocomplete.js';
+import { SelectList } from '../tui/components/select-list.js';
 import { Spinner } from '../tui/components/spinner.js';
+import { renderMarkdown } from '../tui/markdown/markdown.js';
 import type { Key } from '../tui/term/keys.js';
 import { wrapAnsi } from '../tui/text/wrap.js';
 import { TUI, type LiveHandle } from '../tui/tui.js';
@@ -181,7 +183,7 @@ export class AppController {
         if (this.stream) {
           const text = this.stream.view.text.trim();
           if (text !== '') {
-            this.tui.commit(wrapAnsi(text, this.tui.width));
+            this.tui.commit(renderMarkdown(text, this.tui.width, t));
           }
           this.stream.handle.remove();
           this.stream = null;
@@ -238,7 +240,7 @@ export class AppController {
           const style = ev.result.level === 'error' ? t.error : ev.result.level === 'warn' ? t.warning : t.dim;
           this.tui.commit(wrapAnsi(style(ev.result.text), this.tui.width));
         } else if (ev.result.kind === 'session-list') {
-          this.tui.commit(this.renderSessionList(ev.result.sessions));
+          this.showSessionPicker(ev.result.sessions);
         }
         break;
       }
@@ -298,7 +300,7 @@ export class AppController {
         if (this.stream) {
           // stream view without a finalizing assistant event (abort path)
           const text = this.stream.view.text.trim();
-          if (text !== '') this.tui.commit(wrapAnsi(text, this.tui.width));
+          if (text !== '') this.tui.commit(renderMarkdown(text, this.tui.width, t));
           this.stream.handle.remove();
           this.stream = null;
         }
@@ -337,17 +339,29 @@ export class AppController {
     this.spinner = { view, handle };
   }
 
-  private renderSessionList(sessions: SessionSummary[]): string[] {
-    const t = this.tui.theme;
-    const out = [t.accent(`sessions (${sessions.length})`)];
-    for (const s of sessions.slice(0, 15)) {
-      const when = s.modifiedAt.slice(0, 16).replace('T', ' ');
-      const label = s.title ?? s.preview ?? '(empty)';
-      out.push(`  ${t.dim(when)}  ${label.slice(0, 60)} ${t.dim(s.id)}`);
-    }
-    if (sessions.length > 15) out.push(t.dim(`  +${sessions.length - 15} more`));
-    out.push(t.dim('resume with: mantis --resume <id> (in-app /resume picker coming soon)'));
-    return out;
+  private showSessionPicker(sessions: SessionSummary[]): void {
+    let handle: LiveHandle | null = null;
+    const close = (): void => {
+      handle?.remove();
+      handle = null;
+    };
+    const picker = new SelectList<string>({
+      title: `sessions (${sessions.length}) — enter resumes, esc closes`,
+      maxVisible: 10,
+      items: sessions.map((s) => ({
+        label: (s.title ?? s.preview ?? '(empty session)').slice(0, 60),
+        detail: `${s.modifiedAt.slice(0, 16).replace('T', ' ')} ${s.id.slice(-6)}`,
+        value: s.id,
+      })),
+      onAccept: (item) => {
+        close();
+        this.engine.handleInput(`/resume ${item.value}`).catch((err) => {
+          this.commitError(err instanceof Error ? err.message : String(err));
+        });
+      },
+      onCancel: close,
+    });
+    handle = this.tui.addLive(picker, { before: this.inputBox, focus: true });
   }
 
   private unmountSpinner(): void {
