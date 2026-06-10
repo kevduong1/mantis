@@ -188,6 +188,32 @@ const context: Command = {
   },
 };
 
+const agents: Command = {
+  name: 'agents',
+  description: 'show agent types, or /agents max <n> to set concurrency',
+  run(api, args) {
+    const info = api.agentInfo?.();
+    if (!info) return { kind: 'message', text: 'subagents not available' };
+
+    const parts = args.split(/\s+/).filter((s) => s !== '');
+    if (parts[0] === 'max' && parts[1]) {
+      const n = Number(parts[1]);
+      if (!Number.isInteger(n) || n < 1 || n > 16) {
+        return { kind: 'message', level: 'warn', text: 'usage: /agents max <1-16>' };
+      }
+      api.setAgentMaxConcurrency?.(n);
+      return { kind: 'message', text: `max concurrent subagents: ${n}` };
+    }
+    const lines = [
+      `max concurrent subagents: ${info.maxConcurrency} (/agents max <n> to change)`,
+      'agent types:',
+      ...info.defs.map((d) => `  ${d.name.padEnd(10)} ${d.description}`),
+      'define your own in ~/.mantis/agents/<name>.md',
+    ];
+    return { kind: 'message', text: lines.join('\n') };
+  },
+};
+
 const compact: Command = {
   name: 'compact',
   description: 'summarize the conversation to free context (/compact [focus])',
@@ -214,6 +240,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   resume,
   plan,
   init,
+  agents,
   context,
   compact,
 ];

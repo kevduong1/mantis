@@ -8,6 +8,8 @@ import { CompactionController } from '../compaction/policy.js';
 import { loadConfig, type DeepPartial } from '../config/load.js';
 import type { MantisConfig } from '../config/schema.js';
 import { setConfigValue } from '../config/write.js';
+import { loadAgentDefs, type AgentDef } from '../orchestration/agent-defs.js';
+import { runSubagent } from '../orchestration/subagent.js';
 import { PermissionBroker, type AskHandler } from '../permissions/broker.js';
 import { buildSystemPrompt } from '../prompts/system.js';
 import { ProviderRegistry, type AdapterFactory, type ResolvedModel } from '../providers/registry.js';
@@ -24,10 +26,12 @@ import { grepTool } from '../tools/grep.js';
 import { exitPlanModeTool } from '../tools/plan.js';
 import { readTool } from '../tools/read.js';
 import { ToolRegistry } from '../tools/registry.js';
+import { taskTool } from '../tools/task.js';
 import { todoTool } from '../tools/todo.js';
 import { toolResultBudget } from '../tools/truncate.js';
 import type { ToolContext } from '../tools/types.js';
 import { writeTool } from '../tools/write.js';
+import { Semaphore } from '../util/async.js';
 import { ensureDir } from '../util/fsx.js';
 import { shortId } from '../util/ids.js';
 import { initLog, log } from '../util/log.js';
@@ -139,6 +143,7 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
   // from the same thresholds if the resumed context is still under pressure.
   if (hydrate) engine.stateRef.hydrate(hydrate);
   await engine.loadCommands();
+  await engine.loadAgentDefs();
   await engine.refreshSystemPrompt();
 
   for (const w of warnings) engine.events.emit({ type: 'status', level: 'warn', message: w });
@@ -162,6 +167,8 @@ export class Engine {
   private fileTracker = new FileTracker();
   private steering = new SteeringQueue();
   private compaction!: CompactionController;
+  private agentLimiter: Semaphore;
+  private agentDefs = new Map<string, AgentDef>();
   private engineAbort = new AbortController();
   private turnAbort: AbortController | null = null;
   private turnChain: Promise<unknown> = Promise.resolve();
@@ -212,8 +219,56 @@ export class Engine {
     this.tools.register(globTool);
     this.tools.register(todoTool);
     this.tools.register(exitPlanModeTool);
+    this.tools.register(taskTool);
 
+    this.agentLimiter = new Semaphore(deps.config.agents.maxConcurrency);
     this.compaction = this.makeCompactionController();
+  }
+
+  /** Loads agent-type definitions (called by createEngine). */
+  async loadAgentDefs(): Promise<void> {
+    this.agentDefs = await loadAgentDefs(this.cwd);
+  }
+
+  setAgentMaxConcurrency(n: number): void {
+    this.config.agents.maxConcurrency = Math.max(1, n);
+    this.agentLimiter.setPermits(this.config.agents.maxConcurrency);
+  }
+
+  private async runSubagentImpl(opts: {
+    description: string;
+    prompt: string;
+    agent?: string;
+    parentCallId?: string;
+  }): Promise<string> {
+    const def = this.agentDefs.get(opts.agent ?? 'general');
+    if (!def) {
+      const known = [...this.agentDefs.keys()].join(', ');
+      throw new Error(`unknown agent type "${opts.agent}" (available: ${known})`);
+    }
+    return runSubagent({
+      description: opts.description,
+      prompt: opts.prompt,
+      def,
+      parentCallId: opts.parentCallId ?? 'unknown',
+      parentSessionId: this.currentSessionId,
+      cwd: this.cwd,
+      config: this.config,
+      registry: this.registry,
+      parentResolved: this.resolved,
+      parentTools: this.tools,
+      broker: this.broker,
+      events: this.events,
+      buildToolContext: (overrides) => ({
+        ...this.buildToolContext(),
+        fileTracker: overrides.fileTracker,
+        setTodos: undefined,
+        runSubagent: undefined, // depth cap: children cannot spawn
+        submitPlan: undefined,
+      }),
+      signal: this.turnAbort?.signal ?? this.engineAbort.signal,
+      limiter: this.agentLimiter,
+    });
   }
 
   private makeCompactionController(): CompactionController {
@@ -322,6 +377,11 @@ export class Engine {
       setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
       contextBreakdown: () => this.contextBreakdown(),
       compact: (instructions) => this.compact(instructions),
+      setAgentMaxConcurrency: (n) => this.setAgentMaxConcurrency(n),
+      agentInfo: () => ({
+        maxConcurrency: this.config.agents.maxConcurrency,
+        defs: [...this.agentDefs.values()].map((d) => ({ name: d.name, description: d.description })),
+      }),
       commands: () => this.commands.list(),
     };
   }
@@ -440,6 +500,7 @@ export class Engine {
         this.events.emit({ type: 'todos', todos });
       },
       submitPlan: (plan) => this.submitPlan(plan),
+      runSubagent: (opts) => this.runSubagentImpl(opts),
     };
   }
 

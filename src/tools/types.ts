@@ -15,6 +15,8 @@ export interface ToolContext {
   limits: ToolLimits;
   fileTracker: FileTracker;
   discovery?: FileDiscoveryBackend;
+  /** Id of the tool call being executed (set per call by the loop). */
+  callId?: string;
   /** Persist oversized output; returns the artifact path. */
   saveArtifact(prefix: string, content: string): Promise<string>;
   /** Live output streaming (bash). */
@@ -22,7 +24,12 @@ export interface ToolContext {
   /** Set by the engine for todo_write. */
   setTodos?(todos: TodoItem[]): void;
   /** Set by the engine for the task tool (subagent spawning). */
-  runSubagent?(opts: { description: string; prompt: string; agent?: string }): Promise<string>;
+  runSubagent?(opts: {
+    description: string;
+    prompt: string;
+    agent?: string;
+    parentCallId?: string;
+  }): Promise<string>;
   /** Set by the engine for exit_plan_mode. */
   submitPlan?(plan: string): Promise<string>;
 }

@@ -11,6 +11,7 @@ import { shortId } from '../util/ids.js';
 import { log } from '../util/log.js';
 import type { AgentState } from './agent.js';
 import type { EventBus } from './events.js';
+import { LoopDetector } from './loop-detect.js';
 import {
   toolResultMessage,
   userMessage,
@@ -60,6 +61,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
   let consecutiveErrorSteps = 0;
   let consecutiveMalformed = 0;
   let noToolsFinal = false;
+  const detector = new LoopDetector();
 
   for (let step = 1; step <= maxSteps + 1; step++) {
     if (rt.signal.aborted) {
@@ -178,12 +180,46 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
       break;
     }
 
+    // ---- loop detection -------------------------------------------------------
+    const loopVerdict = detector.checkStep(assistant);
+    if (loopVerdict === 'stop') {
+      rt.events.emit({
+        type: 'status',
+        level: 'warn',
+        message: 'ending turn: the model repeated the same step 5 times',
+      });
+      // answer the dangling calls so the wire stays valid, then stop
+      for (const call of toolCalls) {
+        await rt.state.appendMessage(toolResultMessage(call, '[loop detected — turn ended]', { isError: true }));
+      }
+      finalStop = 'error';
+      break;
+    }
+
     // ---- execute tools ------------------------------------------------------
     const results = await executeToolCalls(rt, toolCalls);
     let allErrored = results.length > 0;
-    for (const result of results) {
+    let failedCallNudge = false;
+    for (let r = 0; r < results.length; r++) {
+      const result = results[r] as ToolResultMessage;
       await rt.state.appendMessage(result);
       if (!result.isError) allErrored = false;
+      if (detector.checkFailedCall(toolCalls[r] as ToolCall, result) === 'nudge') failedCallNudge = true;
+    }
+
+    if (loopVerdict === 'nudge') {
+      await rt.state.appendMessage(
+        userMessage('[you repeated the same step — if the task is done, summarize and stop; otherwise change approach]', {
+          synthetic: true,
+        }),
+      );
+      rt.events.emit({ type: 'status', level: 'warn', message: 'nudged the model out of a repeat loop' });
+    } else if (failedCallNudge) {
+      await rt.state.appendMessage(
+        userMessage('[that exact tool call already failed — fix the arguments or try a different tool]', {
+          synthetic: true,
+        }),
+      );
     }
 
     consecutiveErrorSteps = allErrored ? consecutiveErrorSteps + 1 : 0;
@@ -404,6 +440,7 @@ async function executeSingleCall(rt: TurnRuntime, call: ToolCall): Promise<ToolR
   try {
     const ctx = {
       ...rt.toolContext,
+      callId: call.id,
       onOutput: (chunk: string) => rt.events.emit({ type: 'tool-output', callId: call.id, chunk }),
     };
     const output = await def.run(ctx, parsed.data, rt.signal);

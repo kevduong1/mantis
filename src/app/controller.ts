@@ -45,14 +45,14 @@ export class AppController {
 
   constructor(
     private engine: ControllerEngine,
-    opts: { tui?: TUI; history?: HistoryStore } = {},
+    opts: { tui?: TUI; history?: HistoryStore; extraCompleters?: CompletionProvider[] } = {},
   ) {
     this.tui = opts.tui ?? new TUI();
     this.inputBox = new InputBox({
       onSubmit: (text) => this.submit(text),
       history: opts.history,
-      placeholder: 'describe a task… (/help for commands)',
-      providers: [this.slashCommandProvider()],
+      placeholder: 'describe a task… (/help for commands, @ for files)',
+      providers: [this.slashCommandProvider(), ...(opts.extraCompleters ?? [])],
     });
   }
 
@@ -261,6 +261,20 @@ export class AppController {
         this.statusBar.update({ model: ev.model });
         this.tui.commit([t.dim(`${t.glyphs.bullet} session ${ev.sessionId}`)]);
         break;
+
+      case 'subagent': {
+        // light touch: child tool completions appear as indented dim lines
+        const child = ev.event;
+        if (child.type === 'tool-end') {
+          const mark = child.result.isError ? t.error(t.glyphs.cross) : t.success(t.glyphs.check);
+          this.tui.commit([
+            `    ${t.dim('↳')} ${mark} ${t.dim(`${child.result.toolName} (${ev.agentId})`)}`,
+          ]);
+        } else if (child.type === 'text-delta' || child.type === 'step-start') {
+          this.spinner?.view.setLabel(`agent ${ev.agentId} working…`);
+        }
+        break;
+      }
 
       case 'context':
         this.statusBar.update({ contextPct: ev.ratio });

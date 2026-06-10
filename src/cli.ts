@@ -1,4 +1,5 @@
 import readline from 'node:readline/promises';
+import { filePathProvider } from './app/completers.js';
 import { AppController } from './app/controller.js';
 import { HistoryStore } from './app/history.js';
 import { createEngine, type Engine } from './engine/engine.js';
@@ -117,7 +118,10 @@ async function runTui(args: CliArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const controller = new AppController(engine, { history: new HistoryStore(historyPath()) });
+  const controller = new AppController(engine, {
+    history: new HistoryStore(historyPath()),
+    extraCompleters: [filePathProvider(engine.cwd)],
+  });
   controller.start();
   // the controller owns the process from here (quit() exits)
   await new Promise(() => {});

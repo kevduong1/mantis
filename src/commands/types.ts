@@ -22,6 +22,7 @@ export interface CommandApi {
   compact?(instructions?: string): Promise<void>;
   contextBreakdown?(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> };
   setAgentMaxConcurrency?(n: number): void;
+  agentInfo?(): { maxConcurrency: number; defs: Array<{ name: string; description: string }> };
   setConfigValue(scope: 'global' | 'project', key: string, value: string): Promise<string>;
   /** All registered commands (for /help and autocomplete). */
   commands(): Array<{ name: string; description: string }>;

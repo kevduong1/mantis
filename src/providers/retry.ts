@@ -94,8 +94,13 @@ function isNetworkError(err: unknown): boolean {
 export function describeError(err: unknown): string {
   if (err instanceof ProviderError) return `${err.code}: ${err.message}`.slice(0, 200);
   if (err instanceof Error) {
-    const cause = (err as { cause?: { message?: string } }).cause;
-    return (cause?.message ? `${err.message}: ${cause.message}` : err.message).slice(0, 200);
+    const cause = (err as { cause?: { message?: string; code?: string; errors?: Array<{ code?: string }> } }).cause;
+    const code = cause?.code ?? cause?.errors?.[0]?.code;
+    if (code === 'ECONNREFUSED') {
+      return 'connection refused — is your model server running? (check the provider baseUrl in ~/.mantis/config.json)';
+    }
+    const detail = code ?? cause?.message;
+    return (detail ? `${err.message} (${detail})` : err.message).slice(0, 200);
   }
   return String(err).slice(0, 200);
 }
