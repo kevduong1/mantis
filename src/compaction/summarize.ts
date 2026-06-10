@@ -19,6 +19,8 @@ export interface SummarizeOptions {
   kind: 'auto' | 'manual';
   instructions?: string;
   tokensBefore: number;
+  /** Cached repo map folded into the summary message (post-compaction reorientation). */
+  orientation?: string | null;
 }
 
 export interface SummarizeResult {
@@ -78,7 +80,7 @@ export async function summarizeAndCompact(opts: SummarizeOptions): Promise<Summa
   );
   const summaryMsg: UserMessage = {
     role: 'user',
-    content: buildSummaryMessage(summary, todoLines),
+    content: buildSummaryMessage(summary, todoLines, opts.orientation, originalRequest(state.messages)),
     meta: { compactSummary: true, synthetic: true },
   };
 
@@ -94,4 +96,20 @@ export async function summarizeAndCompact(opts: SummarizeOptions): Promise<Summa
   state.setLiveContext([summaryMsg, ...keptMessages], [summaryId, ...keptIds]);
 
   return { ok: true, summaryChars: summary.length };
+}
+
+const ORIGINAL_REQUEST_CHARS = 1200;
+
+/**
+ * The first real user message, pinned verbatim into every summary — small
+ * summarizers routinely drop the original goal, and post-compaction drift is
+ * the result.
+ */
+function originalRequest(messages: Message[]): string | null {
+  for (const m of messages) {
+    if (m.role !== 'user') continue;
+    if (m.meta?.synthetic || m.meta?.compactSummary) continue;
+    return m.content.length > ORIGINAL_REQUEST_CHARS ? `${m.content.slice(0, ORIGINAL_REQUEST_CHARS)}…` : m.content;
+  }
+  return null;
 }

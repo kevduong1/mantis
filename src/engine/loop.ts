@@ -39,6 +39,8 @@ export interface TurnRuntime {
   beforeStep?: (signal: AbortSignal) => Promise<void>;
   /** Token-ledger hook: usage from a completed step + request message count. */
   onStepUsage?: (usage: Usage, messageCountInRequest: number) => void;
+  /** Post-edit verification hook (main agent only; subagents stay check-free). */
+  runChecks?: (signal: AbortSignal) => Promise<Array<{ cmd: string; ok: boolean; output: string }>>;
 }
 
 export interface TurnResult {
@@ -49,6 +51,15 @@ export interface TurnResult {
 const MAX_CONSECUTIVE_ERRORS = 3;
 const MAX_CONSECUTIVE_MALFORMED = 3;
 const PARALLEL_READ_LIMIT = 4;
+/** Check→fix cycles per turn before letting the model finish anyway. */
+const MAX_CHECK_ROUNDS = 2;
+
+/** Special tokens leaked by quantized models with broken chat templates. */
+const LEAKED_TOKEN_RE = /<\|[a-z_]+\|>|<\/s>$/gi;
+
+export function scrubSpecialTokens(text: string): string {
+  return text.replace(LEAKED_TOKEN_RE, '');
+}
 
 /** Runs one turn: repeated model steps + tool execution until completion. */
 export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
@@ -61,6 +72,8 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
   let consecutiveErrorSteps = 0;
   let consecutiveMalformed = 0;
   let noToolsFinal = false;
+  let turnDirty = false;
+  let checkRounds = 0;
   const detector = new LoopDetector();
 
   for (let step = 1; step <= maxSteps + 1; step++) {
@@ -80,7 +93,10 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
     rt.events.emit({ type: 'step-start', turnId, step, model: rt.resolved.ref });
 
     const profile = rt.resolved.profile;
-    const wireTools = profile.supportsTools && !noToolsFinal ? rt.tools.wireTools(profile, rt.state.mode) : undefined;
+    // Prompted mode needs tools on the request even when the server can't
+    // parse native calls — the codec converts them to system-prompt docs.
+    const toolsUsable = profile.supportsTools || profile.toolMode === 'prompted';
+    const wireTools = toolsUsable && !noToolsFinal ? rt.tools.wireTools(profile, rt.state.mode) : undefined;
     const req: ChatRequest = {
       model: rt.resolved.modelId,
       system: rt.systemPrompt,
@@ -158,7 +174,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
 
     const assistant: AssistantMessage = {
       role: 'assistant',
-      content: text,
+      content: scrubSpecialTokens(text),
       ...(thinking ? { thinking } : {}),
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       stopReason: toolCalls.length > 0 ? 'tool_use' : stepStop,
@@ -169,6 +185,40 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
     rt.events.emit({ type: 'assistant', message: assistant });
 
     if (toolCalls.length === 0) {
+      // Markup in plain text = the model speaks prompted-style but the server
+      // didn't parse it. Surface the config fix instead of failing silently.
+      if (profile.toolMode === 'native' && wireTools && text.includes('<tool_call>')) {
+        rt.events.emit({
+          type: 'status',
+          level: 'warn',
+          message: `the model emitted <tool_call> markup the server did not parse — try toolMode:"prompted" in config.models["${rt.resolved.ref}"]`,
+        });
+      }
+      // The model wants to finish. If it edited files and checks are
+      // configured, verify first — failures go back as a synthetic message.
+      if (turnDirty && rt.runChecks && checkRounds < MAX_CHECK_ROUNDS && stepStop === 'stop' && !noToolsFinal) {
+        checkRounds++;
+        let failed: Array<{ cmd: string; output: string }> = [];
+        try {
+          failed = (await rt.runChecks(rt.signal)).filter((r) => !r.ok);
+        } catch (err) {
+          log('warn', 'post-edit checks failed to run', { error: describeError(err) });
+        }
+        if (rt.signal.aborted) {
+          finalStop = 'aborted';
+          break;
+        }
+        if (failed.length > 0) {
+          rt.events.emit({
+            type: 'status',
+            level: 'warn',
+            message: `post-edit check failed: ${failed.map((f) => f.cmd).join(', ')}`,
+          });
+          const detail = failed.map((f) => `[post-edit check failed: ${f.cmd}]\n${f.output}`).join('\n\n');
+          await rt.state.appendMessage(userMessage(`${detail}\nFix these before finishing.`, { synthetic: true }));
+          continue;
+        }
+      }
       finalStop = stepStop;
       if (stepStop === 'length') {
         rt.events.emit({
@@ -204,6 +254,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
       const result = results[r] as ToolResultMessage;
       await rt.state.appendMessage(result);
       if (!result.isError) allErrored = false;
+      if (!result.isError && rt.tools.get((toolCalls[r] as ToolCall).name)?.readOnly === false) turnDirty = true;
       if (detector.checkFailedCall(toolCalls[r] as ToolCall, result) === 'nudge') failedCallNudge = true;
     }
 
@@ -229,6 +280,13 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
         level: 'warn',
         message: 'ending turn: 3 consecutive steps with unparseable tool arguments',
       });
+      if (profile.toolMode === 'native') {
+        rt.events.emit({
+          type: 'status',
+          level: 'warn',
+          message: `this model struggles with native tool calls — try toolMode:"prompted" in config.models["${rt.resolved.ref}"]`,
+        });
+      }
       finalStop = 'error';
       break;
     }

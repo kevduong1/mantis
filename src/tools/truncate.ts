@@ -16,6 +16,16 @@ export function toolResultBudget(usableContextTokens: number): number {
   return Math.max(1000, Math.min(25_000, Math.round(usableContextTokens * 0.15)));
 }
 
+/** Repo-orientation map budget: ~2% of usable context (tree-only at 8k). */
+export function repoMapBudget(usableContextTokens: number): number {
+  return Math.max(150, Math.min(1500, Math.round(usableContextTokens * 0.02)));
+}
+
+/** /explore context-pack budget: ~5% of usable context. */
+export function contextPackBudget(usableContextTokens: number): number {
+  return Math.max(400, Math.min(1800, Math.round(usableContextTokens * 0.05)));
+}
+
 export interface LineWindowResult {
   text: string;
   truncated: boolean;

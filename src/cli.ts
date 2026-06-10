@@ -5,6 +5,8 @@ import { HistoryStore } from './app/history.js';
 import { createEngine, type Engine } from './engine/engine.js';
 import type { AgentEvent, PermissionDecision, PermissionRequest } from './engine/events.js';
 import { historyPath } from './session/paths.js';
+import { log } from './util/log.js';
+import { bootstrapNetwork } from './util/net-bootstrap.js';
 
 const VERSION = '0.1.0';
 
@@ -82,6 +84,9 @@ options:
   -v, --version         print version
   -h, --help            this help`;
 
+/** Actions taken by bootstrapNetwork, logged once the engine's file logger is up. */
+let netActions: string[] = [];
+
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed === 'version') {
@@ -92,6 +97,9 @@ async function main(): Promise<void> {
     console.log(HELP);
     return;
   }
+
+  // System CAs + proxy env support; may re-exec the process (then never returns).
+  netActions = bootstrapNetwork();
 
   const useTui = parsed.headless === undefined && !parsed.plain && process.stdout.isTTY === true;
   if (useTui) {
@@ -118,6 +126,7 @@ async function runTui(args: CliArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  for (const a of netActions) log('info', a);
   const controller = new AppController(engine, {
     history: new HistoryStore(historyPath()),
     extraCompleters: [filePathProvider(engine.cwd)],
@@ -167,6 +176,7 @@ async function runPlain(args: CliArgs): Promise<void> {
     rl?.close();
     return;
   }
+  for (const a of netActions) log('info', a);
 
   let lastWasDelta = false;
   engine.on((ev: AgentEvent) => {

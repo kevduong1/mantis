@@ -214,6 +214,20 @@ const agents: Command = {
   },
 };
 
+const explore: Command = {
+  name: 'explore',
+  description: 'fan out explorer agents and inject their findings as context (/explore <question>)',
+  async run(api, args) {
+    if (!api.explore) return { kind: 'message', level: 'warn', text: 'explore not available' };
+    if (args.trim() === '') return { kind: 'message', level: 'warn', text: 'usage: /explore <question>' };
+    const { packTokens } = await api.explore(args);
+    return {
+      kind: 'message',
+      text: `context pack ready (~${packTokens} tokens) — ask your question or say "go"`,
+    };
+  },
+};
+
 const compact: Command = {
   name: 'compact',
   description: 'summarize the conversation to free context (/compact [focus])',
@@ -241,6 +255,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   plan,
   init,
   agents,
+  explore,
   context,
   compact,
 ];

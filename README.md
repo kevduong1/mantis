@@ -34,24 +34,35 @@ One OpenAI-compatible adapter covers Ollama, LM Studio, llama.cpp, vLLM, OpenRou
 }
 ```
 
+### Corporate networks (TLS interception, proxies)
+
+Node's `fetch` trusts only its bundled CA list — not the OS trust store — and ignores `HTTP(S)_PROXY` env vars, so HTTPS providers that work with curl or other tools can fail under Node with `SELF_SIGNED_CERT_IN_CHAIN` / `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. mantis fixes this at startup: it merges your **system CA store** (where corporate MITM root certs live) into Node's trust store (`tls.setDefaultCACertificates` on Node ≥ 24.4, re-exec with `--use-system-ca` otherwise) and re-execs with `--use-env-proxy` when proxy env vars are set.
+
+If the proxy root cert isn't in your system store either, point `NODE_EXTRA_CA_CERTS` at the PEM. Opt-outs: `MANTIS_NO_SYSTEM_CA=1`, `MANTIS_NO_ENV_PROXY=1`. Library consumers (`createEngine`) are never affected implicitly — call `bootstrapNetwork()` if you want this behavior.
+
 ## What it does for small models
 
 - **Token-budgeted everything** — system prompt < 600 tokens; tool results are clamped to a budget derived from the model's context window; every truncation says exactly how to continue (`call read with offset=81`).
-- **Three-tier compaction** — free pruning of stale tool results → LLM summarization with a structured template (`/compact [focus]` manually) → circuit breaker if the model can't summarize. Sessions survive compaction across restarts.
-- **Forgiving parsing** — a JSON repair ladder absorbs trailing commas, fences, prose-wrapped args; edit matching recovers from wrong indentation and stripped line numbers; every repair is reported so you learn your model's failure modes.
-- **Loop detection** — identical repeated steps get a nudge, then the turn ends; repeated failing calls get targeted hints.
-- **Tool tiers** — `minimal` (read/write/edit/bash) for <16k contexts, `core` (+grep/glob/todos) for <48k, `full` (+subagents) above, or pick per model.
+- **Repo orientation** — a compressed file tree + key symbols (~2% of context) is injected on the first turn and refreshed after every compaction, so the model never gropes around blind. Toggle with `orientation.autoOrient`.
+- **Harness-driven exploration** — `/explore <question>` fans out a `locator` agent (paths + reasons) into a `code-reader` agent (cited answer) and injects the digest as a context pack. The engine orchestrates, so even an 8k model with no `task` tool gets delegated exploration.
+- **Prompted tool calls** — `"toolMode": "prompted"` makes models with broken or missing native function calling usable: terse tool docs in the system prompt (cheaper than wire schemas), Hermes-style `<tool_call>` parsing with the full repair ladder, history re-encoded for servers that reject `role:"tool"`.
+- **Three-tier compaction** — free pruning of stale tool results → LLM summarization with a structured template (`/compact [focus]` manually) → circuit breaker if the model can't summarize. Summaries re-pin the original request and repo map. Sessions survive compaction across restarts.
+- **Forgiving parsing** — a JSON repair ladder absorbs trailing commas, fences, prose-wrapped args; edit matching recovers from wrong indentation and stripped line numbers; misspelled paths get a fuzzy "did you mean" with the exact path to copy; every repair is reported so you learn your model's failure modes.
+- **Resilient editing** — `outline` shows a file's signatures with the exact `read` coordinates for each body; `edit_lines` replaces a line range (with a drift-guarding anchor) when exact-match `edit` can't reproduce the text.
+- **Post-edit checks** — declare `"checks": ["npm run typecheck"]` in project settings and the harness runs them whenever the model tries to finish a turn that edited files, feeding failures back so "done" means verified (capped at 2 fix rounds per turn).
+- **Loop detection** — identical repeated steps get a nudge, then the turn ends; repeated failing calls get targeted hints; leaked chat-template tokens (`<|im_end|>`) are scrubbed; native-mode sessions that emit `<tool_call>` markup get pointed at prompted mode.
+- **Tool tiers** — `minimal` (read/write/edit/bash) for <16k contexts, `core` (+grep/glob/outline/todos) for <48k, `full` (+subagents) above, or pick per model.
 
 ## Features
 
 - **Sessions** — append-only JSONL under `~/.mantis/projects/<project>/sessions/`; `/resume` picker, `--continue`, auto-titles.
 - **Plan mode** — `/plan` restricts to read-only investigation; the model submits a plan you approve, reject, or approve-with-auto-edits.
-- **Subagents** — `task` tool delegates to fresh-context workers (`general`, read-only `explorer`, or your own in `~/.mantis/agents/*.md`); `/agents max N` tunes concurrency live.
+- **Subagents** — `task` tool delegates to fresh-context workers (`general`, read-only `explorer`, `locator`, `code-reader`, or your own in `~/.mantis/agents/*.md` with a `result_cap`); `/agents max N` tunes concurrency live.
 - **Permissions** — `ask` / `auto` / `plan` / `yolo` modes, a table-driven bash safety classifier, and rules like `bash(npm test*)` or `write(src/**)` in config; "always allow" remembers per session.
 - **Task list** — `todo_write` tool with a live checklist panel.
 - **Custom commands** — drop markdown prompt templates in `~/.mantis/commands/*.md` (`$ARGUMENTS`, `$1`…); `/init` generates a project doc.
 - **Custom TUI** — zero-dependency differential renderer in the normal screen buffer (native scrollback preserved), streaming markdown with syntax highlighting, slash + `@file` autocomplete, Esc cancels, Ctrl+C twice quits. `--plain` falls back to a readline REPL.
-- **Headless** — `createEngine()` is a library (`mantis-code` exports it); `bench/run.ts` runs scripted evals with auto-allowed permissions.
+- **Headless + benchable** — `createEngine()` is a library (`mantis-code` exports it). `bench/run.ts` runs one prompt; `bench/suite.ts` runs graded fixture tasks (held-out grader scripts, `--runs N` for pass@k, `--overrides` to A/B a config change) and `bench/compare.ts` diffs two result files per task.
 
 ## Architecture (src/)
 
@@ -69,7 +80,7 @@ tui/           zero-dep terminal library (renderer, keys, editor, markdown)
 app/           controller wiring engine events → TUI views
 ```
 
-The engine is fully headless — the TUI is one consumer, the bench harness is another. Every loop behavior is tested against a scripted provider (no model needed): `npm test` runs ~280 tests in under a second.
+The engine is fully headless — the TUI is one consumer, the bench harness is another. Every loop behavior is tested against a scripted provider (no model needed): `npm test` runs ~390 tests in about a second.
 
 ## Development
 

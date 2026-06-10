@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { findMatches, suggestClosest } from './edit-matcher.js';
+import { pathSuggestion } from './suggest.js';
 import { relativize } from './write.js';
 import { toolError, type ToolDef } from './types.js';
 
@@ -15,10 +16,10 @@ const schema = z.object({
 export const editTool: ToolDef<typeof schema> = {
   name: 'edit',
   description:
-    'Replace text in a file. old_string must match the file exactly once (or set replace_all). Do not include line-number prefixes.',
+    'Replace text in a file (preferred). old_string must match the file exactly once (or set replace_all). Do not include line-number prefixes.',
   schema,
   readOnly: false,
-  async run(ctx, args) {
+  async run(ctx, args, signal) {
     const abs = path.resolve(ctx.cwd, args.path);
     const rel = relativize(ctx.cwd, abs);
 
@@ -30,7 +31,8 @@ export const editTool: ToolDef<typeof schema> = {
     try {
       content = await fs.readFile(abs, 'utf8');
     } catch {
-      return toolError(`File not found: ${args.path}`);
+      const suggestion = await pathSuggestion(ctx, args.path, signal);
+      return toolError(`File not found: ${args.path}.${suggestion}`);
     }
 
     const freshness = await ctx.fileTracker.freshness(abs);

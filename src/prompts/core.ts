@@ -18,6 +18,13 @@ Rules:
 - When the task is done, stop and summarize in 1-3 sentences.`;
 }
 
-export const PLAN_MODE_ADDENDUM = `Plan mode is ON. Investigate with read-only tools and produce a plan. Do not modify any file or state. When your plan is ready, call exit_plan_mode with the full plan as markdown.`;
+export function planModeAddendum(opts: { hasTask: boolean; hasOutline: boolean }): string {
+  const investigate = opts.hasTask
+    ? ' Delegate searching to subagents (task with agent:"locator" to find files, agent:"code-reader" to answer questions about them) — keep your own context for the plan. Read directly only files you will change.'
+    : opts.hasOutline
+      ? ' Prefer outline over read to inspect files cheaply.'
+      : '';
+  return `Plan mode is ON. Investigate with read-only tools and produce a plan.${investigate} Do not modify any file or state. When your plan is ready, call exit_plan_mode with the full plan as markdown.`;
+}
 
 export const SUBAGENT_CORE_PROMPT = `You are a mantis subagent. Complete the assigned task using tools, then reply with a final report containing everything the requester needs (findings, file paths, code snippets). Your last message is the only thing returned to them. Be thorough but concise.`;

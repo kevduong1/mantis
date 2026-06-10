@@ -121,7 +121,7 @@ export async function runSubagent(opts: SubagentRunOptions): Promise<string> {
       if (finalText.trim() === '') {
         throw new Error(`agent produced no report (stop: ${result.stopReason})`);
       }
-      const capped = tailTruncate(finalText, RESULT_TOKEN_CAP);
+      const capped = tailTruncate(finalText, opts.def.resultCap ?? RESULT_TOKEN_CAP);
       const tokens = estimateTokens(finalText);
       return `${capped.text}${capped.truncated ? '\n[report truncated]' : ''}\n[agent ${opts.def.name}/${agentId} done: ${steps} steps, ~${Math.round(tokens / 100) / 10}k tokens]`;
     } finally {

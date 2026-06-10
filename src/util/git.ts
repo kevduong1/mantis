@@ -9,6 +9,11 @@ function run(cwd: string, args: string[]): Promise<string | null> {
   });
 }
 
+/** Current HEAD commit hash, or null when not a repo / no git. */
+export function gitHead(cwd: string): Promise<string | null> {
+  return run(cwd, ['rev-parse', 'HEAD']);
+}
+
 /** One-line git summary for the system prompt, or null when not a repo / no git. */
 export async function gitSummary(cwd: string): Promise<string | null> {
   const branch = await run(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);

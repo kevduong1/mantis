@@ -6,12 +6,14 @@
  *   npx tsx bench/run.ts --model ollama/qwen2.5-coder:14b --cwd /tmp/fixture "fix the failing test"
  */
 import { createEngine } from '../src/engine/engine.js';
+import { bootstrapNetwork } from '../src/util/net-bootstrap.js';
 
 interface BenchArgs {
   model?: string;
   cwd?: string;
   prompt: string;
   quiet: boolean;
+  overrides?: Record<string, unknown>;
 }
 
 function parseArgs(argv: string[]): BenchArgs {
@@ -21,15 +23,23 @@ function parseArgs(argv: string[]): BenchArgs {
     if (a === '--model' || a === '-m') args.model = argv[++i];
     else if (a === '--cwd') args.cwd = argv[++i];
     else if (a === '--quiet' || a === '-q') args.quiet = true;
-    else if (!a.startsWith('-')) args.prompt = args.prompt === '' ? a : `${args.prompt} ${a}`;
+    else if (a === '--overrides') {
+      try {
+        args.overrides = JSON.parse(argv[++i] ?? '{}') as Record<string, unknown>;
+      } catch (err) {
+        console.error(`--overrides is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(2);
+      }
+    } else if (!a.startsWith('-')) args.prompt = args.prompt === '' ? a : `${args.prompt} ${a}`;
   }
   return args;
 }
 
 async function main(): Promise<void> {
+  bootstrapNetwork();
   const args = parseArgs(process.argv.slice(2));
   if (args.prompt === '') {
-    console.error('usage: tsx bench/run.ts [--model ref] [--cwd dir] [--quiet] "<prompt>"');
+    console.error('usage: tsx bench/run.ts [--model ref] [--cwd dir] [--quiet] [--overrides json] "<prompt>"');
     process.exit(2);
   }
 
@@ -38,7 +48,7 @@ async function main(): Promise<void> {
     cwd: args.cwd,
     model: args.model,
     permissionHandler: async () => ({ behavior: 'allow' }),
-    configOverrides: { sessionTitles: false },
+    configOverrides: { sessionTitles: false, ...(args.overrides ?? {}) },
   });
 
   const counters = { steps: 0, toolCalls: 0, toolErrors: 0, inputTokens: 0, outputTokens: 0 };

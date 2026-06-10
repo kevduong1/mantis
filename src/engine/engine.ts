@@ -21,22 +21,28 @@ import { SessionStore } from '../session/store.js';
 import { bashTool } from '../tools/bash.js';
 import { DefaultDiscovery, type FileDiscoveryBackend } from '../tools/discovery/index.js';
 import { editTool } from '../tools/edit.js';
+import { editLinesTool } from '../tools/edit-lines.js';
 import { globTool } from '../tools/glob.js';
 import { grepTool } from '../tools/grep.js';
+import { outlineTool } from '../tools/outline.js';
 import { exitPlanModeTool } from '../tools/plan.js';
 import { readTool } from '../tools/read.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { taskTool } from '../tools/task.js';
 import { todoTool } from '../tools/todo.js';
-import { toolResultBudget } from '../tools/truncate.js';
+import { buildToolDocs } from '../providers/prompted-codec.js';
+import { buildRepoMap } from '../tools/discovery/repo-map.js';
+import { contextPackBudget, repoMapBudget, tailTruncate, toolResultBudget } from '../tools/truncate.js';
 import type { ToolContext } from '../tools/types.js';
 import { writeTool } from '../tools/write.js';
 import { Semaphore } from '../util/async.js';
 import { ensureDir } from '../util/fsx.js';
+import { gitHead } from '../util/git.js';
 import { shortId } from '../util/ids.js';
 import { initLog, log } from '../util/log.js';
 import { estimateTokens } from '../util/tokens.js';
 import { AgentState } from './agent.js';
+import { runChecks } from './checks.js';
 import { EventBus, type AgentEvent, type PermissionDecision, type PermissionMode, type SessionSummary } from './events.js';
 import { FileTracker } from './file-tracker.js';
 import { runTurn } from './loop.js';
@@ -163,7 +169,7 @@ export class Engine {
   private broker: PermissionBroker;
   private tools = new ToolRegistry();
   private commands = new CommandRegistry();
-  private discovery: FileDiscoveryBackend = new DefaultDiscovery();
+  private discovery: FileDiscoveryBackend;
   private fileTracker = new FileTracker();
   private steering = new SteeringQueue();
   private compaction!: CompactionController;
@@ -176,6 +182,9 @@ export class Engine {
   private systemPrompt = '';
   private resumed: boolean;
   private currentSessionId: string;
+  /** Cached repo orientation map; rebuilt when git HEAD moves. */
+  private orientationCache: { text: string; gitHead: string | null } | null = null;
+  private schemaTokensCache: { key: string; tokens: number } | null = null;
   /** Mode to restore when leaving plan mode. */
   private prePlanMode: PermissionMode | null = null;
 
@@ -197,6 +206,7 @@ export class Engine {
     this.currentSessionId = deps.sessionId;
     this.store = deps.store;
     this.resumed = deps.resumed;
+    this.discovery = new DefaultDiscovery(deps.cwd);
     this.stateRef = new AgentState(deps.sessionId, deps.store, deps.mode, deps.resolved.ref);
 
     this.broker = new PermissionBroker({
@@ -214,9 +224,11 @@ export class Engine {
     this.tools.register(readTool);
     this.tools.register(writeTool);
     this.tools.register(editTool);
+    this.tools.register(editLinesTool);
     this.tools.register(bashTool);
     this.tools.register(grepTool);
     this.tools.register(globTool);
+    this.tools.register(outlineTool);
     this.tools.register(todoTool);
     this.tools.register(exitPlanModeTool);
     this.tools.register(taskTool);
@@ -288,6 +300,8 @@ export class Engine {
         return this.resolved;
       },
       getSystemPrompt: () => this.systemPrompt,
+      getOrientation: () => this.orientationCache?.text ?? null,
+      getToolSchemaTokens: () => this.toolSchemaTokens(),
       thresholds: () => ({
         warnRatio: this.resolved.profile.compaction?.warnRatio ?? this.config.compaction.warnRatio,
         pruneRatio: this.resolved.profile.compaction?.pruneRatio ?? this.config.compaction.pruneRatio,
@@ -377,6 +391,7 @@ export class Engine {
       setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
       contextBreakdown: () => this.contextBreakdown(),
       compact: (instructions) => this.compact(instructions),
+      explore: (question) => this.explore(question),
       setAgentMaxConcurrency: (n) => this.setAgentMaxConcurrency(n),
       agentInfo: () => ({
         maxConcurrency: this.config.agents.maxConcurrency,
@@ -384,6 +399,50 @@ export class Engine {
       }),
       commands: () => this.commands.list(),
     };
+  }
+
+  /**
+   * Harness-driven exploration (/explore): run locator → code-reader subagents
+   * deterministically and append their digest as a context pack. The engine
+   * orchestrates, so this works even when the model's tier has no task tool.
+   */
+  async explore(question: string): Promise<{ packTokens: number }> {
+    if (this.turnActive) {
+      throw new Error('a turn is running — wait for it to finish (or press esc) before exploring');
+    }
+    const q = question.trim();
+    if (q === '') throw new Error('usage: /explore <question>');
+
+    this.events.emit({ type: 'status', level: 'info', message: 'exploring: locating relevant files…' });
+    const locations = await this.runSubagentImpl({
+      description: 'locate relevant files',
+      prompt: q,
+      agent: 'locator',
+      parentCallId: 'explore',
+    });
+    this.events.emit({ type: 'status', level: 'info', message: 'exploring: reading the findings…' });
+    const findings = await this.runSubagentImpl({
+      description: 'answer with citations',
+      prompt: `${q}\n\nStart from these locations:\n${locations}`,
+      agent: 'code-reader',
+      parentCallId: 'explore',
+    });
+
+    const profile = this.resolved.profile;
+    const usable = profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - this.toolSchemaTokens();
+    const budget = contextPackBudget(Math.max(usable, 4000));
+    const locPart = tailTruncate(locations, Math.round(budget * 0.3));
+    const findPart = tailTruncate(findings, Math.round(budget * 0.6));
+    const pack = [
+      `[context pack for: ${q}]`,
+      'LOCATIONS:',
+      locPart.text,
+      'FINDINGS:',
+      findPart.text,
+      '[generated by explorer agents — verify before editing]',
+    ].join('\n');
+    await this.stateRef.appendMessage(userMessage(pack, { synthetic: true, contextPack: true }));
+    return { packTokens: estimateTokens(pack) };
   }
 
   /** Manual /compact. */
@@ -401,13 +460,14 @@ export class Engine {
   private contextBreakdown(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> } {
     const { usedTokens, budgetTokens } = this.compaction.usage();
     const system = estimateTokens(this.systemPrompt);
-    const messages = Math.max(0, usedTokens - system - 900);
+    const schemas = this.toolSchemaTokens();
+    const messages = Math.max(0, usedTokens - system - schemas);
     return {
       usedTokens,
       budgetTokens,
       sections: [
         ['system prompt', system],
-        ['tool schemas', 900],
+        ['tool schemas', schemas],
         ['messages', messages],
         ['free', Math.max(0, budgetTokens - usedTokens)],
       ],
@@ -437,6 +497,44 @@ export class Engine {
     return { sessionId };
   }
 
+  /** Estimated per-request overhead of tool schemas (native) or docs (prompted). */
+  private toolSchemaTokens(): number {
+    const profile = this.resolved.profile;
+    const key = `${this.resolved.ref}:${this.stateRef.mode}`;
+    if (this.schemaTokensCache?.key === key) return this.schemaTokensCache.tokens;
+    let tokens = 900;
+    try {
+      const wire = this.tools.wireTools(profile, this.stateRef.mode);
+      tokens =
+        profile.toolMode === 'prompted' ? estimateTokens(buildToolDocs(wire)) : estimateTokens(JSON.stringify(wire));
+    } catch {
+      // keep the fallback constant
+    }
+    this.schemaTokensCache = { key, tokens };
+    return tokens;
+  }
+
+  /**
+   * Repo orientation map, memoized per git HEAD. Message-injected (never the
+   * system prompt) so it costs nothing per-request and compacts away.
+   */
+  private async orientationText(signal: AbortSignal): Promise<string | null> {
+    if (!this.config.orientation.autoOrient) return null;
+    const head = await gitHead(this.cwd);
+    if (this.orientationCache && this.orientationCache.gitHead === head) return this.orientationCache.text;
+    const profile = this.resolved.profile;
+    const usable = profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - this.toolSchemaTokens();
+    const budget = this.config.orientation.mapTokens ?? repoMapBudget(Math.max(usable, 4000));
+    try {
+      const map = await buildRepoMap({ cwd: this.cwd, discovery: this.discovery, budgetTokens: budget, signal });
+      if (!map) return null;
+      this.orientationCache = { text: map.text, gitHead: head };
+      return map.text;
+    } catch {
+      return null;
+    }
+  }
+
   private async runUserTurn(text: string): Promise<void> {
     const run = async () => {
       // Loop so steering input that arrived during the final step starts a
@@ -446,6 +544,17 @@ export class Engine {
         this.turnActive = true;
         const { controller } = this.linkTurnAbort();
         try {
+          if (this.stateRef.messages.length === 0) {
+            const map = await this.orientationText(controller.signal);
+            if (map) {
+              await this.stateRef.appendMessage(
+                userMessage(`[repo orientation — generated by the harness]\n${map}`, {
+                  synthetic: true,
+                  orientation: true,
+                }),
+              );
+            }
+          }
           await this.stateRef.appendMessage(userMessage(next));
           await runTurn({
             state: this.stateRef,
@@ -460,6 +569,9 @@ export class Engine {
             toolContext: this.buildToolContext(),
             beforeStep: (signal) => this.compaction.beforeStep(signal),
             onStepUsage: (usage, count) => this.compaction.recordUsage(usage, count),
+            ...(this.config.checks.length > 0
+              ? { runChecks: (signal: AbortSignal) => runChecks(this.cwd, this.config.checks, signal) }
+              : {}),
           });
           void this.maybeGenerateTitle(next);
         } finally {
@@ -485,7 +597,7 @@ export class Engine {
   private buildToolContext(): ToolContext {
     const profile = this.resolved.profile;
     const usable =
-      profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - 900;
+      profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - this.toolSchemaTokens();
     return {
       cwd: this.cwd,
       limits: {

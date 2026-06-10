@@ -50,15 +50,45 @@ interface PatternProfile {
 
 /** Heuristics keyed on the bare model name (after "provider/"). */
 const PATTERN_PROFILES: PatternProfile[] = [
-  { pattern: /^qwen2\.5-coder/i, profile: { contextWindow: 32_768 } },
-  { pattern: /^qwen3/i, profile: { contextWindow: 40_960 } },
-  { pattern: /^qwen/i, profile: { contextWindow: 32_768 } },
-  { pattern: /^llama3\.[123]/i, profile: { contextWindow: 131_072 } },
-  { pattern: /^deepseek-r1/i, profile: { thinking: 'native', contextWindow: 65_536 } },
+  {
+    pattern: /^qwen2\.5-coder/i,
+    profile: {
+      contextWindow: 32_768,
+      // greedy-ish sampling measurably reduces malformed tool-call JSON
+      temperature: 0.2,
+      promptHints: ['Do not narrate before tool calls — call the tool directly.'],
+    },
+  },
+  { pattern: /^qwen3/i, profile: { contextWindow: 40_960, temperature: 0.2 } },
+  { pattern: /^qwen/i, profile: { contextWindow: 32_768, temperature: 0.2 } },
+  {
+    pattern: /^llama3\.[123]/i,
+    profile: {
+      contextWindow: 131_072,
+      promptHints: ['Send exactly one tool call per message, then wait for its result.'],
+    },
+  },
+  {
+    pattern: /^deepseek-r1/i,
+    profile: {
+      thinking: 'native',
+      contextWindow: 65_536,
+      // deepseek's own recommendation for r1
+      temperature: 0.6,
+      promptHints: ['Keep thinking brief — act with tools early instead of reasoning at length.'],
+    },
+  },
   { pattern: /^deepseek/i, profile: { contextWindow: 65_536 } },
   { pattern: /^devstral/i, profile: { contextWindow: 131_072 } },
   { pattern: /^(mistral|ministral|codestral)/i, profile: { contextWindow: 32_768 } },
-  { pattern: /^gemma/i, profile: { contextWindow: 8192, supportsParallelToolCalls: false } },
+  {
+    pattern: /^gemma/i,
+    profile: {
+      contextWindow: 8192,
+      supportsParallelToolCalls: false,
+      promptHints: ['Context is small: read files in small windows (limit≈60) and never re-read unchanged files.'],
+    },
+  },
   { pattern: /^gpt-oss/i, profile: { contextWindow: 131_072, thinking: 'native' } },
   {
     pattern: /^claude-/i,

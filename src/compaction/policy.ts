@@ -19,6 +19,10 @@ export interface CompactionDeps {
   getSummarizer(): ResolvedModel;
   getSystemPrompt(): string;
   thresholds(): { warnRatio: number; pruneRatio: number; triggerRatio: number; keepLastMessages: number };
+  /** Cached repo orientation map, folded into the summary message (never regenerated here). */
+  getOrientation?(): string | null;
+  /** Estimated tool-schema request overhead (default 900). */
+  getToolSchemaTokens?(): number;
 }
 
 /**
@@ -44,7 +48,7 @@ export class CompactionController {
     const resolved = this.deps.getResolved();
     const state = this.deps.getState();
     const systemTokens = estimateTokens(this.deps.getSystemPrompt());
-    const used = this.ledger.estimate(state.messages, systemTokens, 900);
+    const used = this.ledger.estimate(state.messages, systemTokens, this.deps.getToolSchemaTokens?.() ?? 900);
     const budget = resolved.profile.contextWindow - resolved.profile.maxOutputTokens;
     return { usedTokens: used, budgetTokens: budget, ratio: budget > 0 ? used / budget : 0 };
   }
@@ -110,6 +114,7 @@ export class CompactionController {
       kind,
       instructions,
       tokensBefore: before.usedTokens,
+      orientation: this.deps.getOrientation?.() ?? null,
     });
 
     if (result.ok) {

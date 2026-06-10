@@ -69,7 +69,7 @@ describe('subagents', () => {
     expect(childReq.messages[0]?.content).toContain('Read notes.txt');
     expect(childReq.system).toContain('subagent');
     const childTools = childReq.tools?.map((t) => t.name) ?? [];
-    expect(childTools).toEqual(['read', 'grep', 'glob']); // explorer allowlist
+    expect(childTools).toEqual(['read', 'grep', 'glob', 'outline']); // explorer allowlist
     expect(childTools).not.toContain('task');
 
     // parent gets the capped report + stats line

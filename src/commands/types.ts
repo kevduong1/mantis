@@ -20,6 +20,8 @@ export interface CommandApi {
   /** Wired in a later phase. */
   resumeSession?(id: string): Promise<void>;
   compact?(instructions?: string): Promise<void>;
+  /** Harness-driven explorer fan-out; resolves with the injected pack size. */
+  explore?(question: string): Promise<{ packTokens: number }>;
   contextBreakdown?(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> };
   setAgentMaxConcurrency?(n: number): void;
   agentInfo?(): { maxConcurrency: number; defs: Array<{ name: string; description: string }> };

@@ -1,0 +1,5 @@
+{
+  "prompt": "Add a function truncateWords(s, n) to lib/text.js: return the first n whitespace-separated words of s joined by single spaces, appending the ellipsis character … when words were dropped. Export it alongside slugify. `node test.js` must pass. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 15 }
+}

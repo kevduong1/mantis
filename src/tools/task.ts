@@ -4,7 +4,10 @@ import { toolError, type ToolDef } from './types.js';
 const schema = z.object({
   description: z.string().describe('3-6 word task label'),
   prompt: z.string().describe('full instructions and the expected output'),
-  agent: z.string().optional().describe('agent type (default general; explorer = read-only scout)'),
+  agent: z
+    .string()
+    .optional()
+    .describe('agent type: general (default) | explorer (read-only scout) | locator (find files) | code-reader (answer with citations)'),
 });
 
 export const taskTool: ToolDef<typeof schema> = {

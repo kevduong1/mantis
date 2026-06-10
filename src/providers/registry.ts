@@ -3,6 +3,7 @@ import type { MantisConfig } from '../config/schema.js';
 import { AnthropicAdapter } from './anthropic.js';
 import { OpenAICompatAdapter } from './openai-compat.js';
 import { effectiveToolProfile, resolveProfile, type ModelProfile } from './profiles.js';
+import { PromptedCodecAdapter } from './prompted-codec.js';
 import type { ProviderAdapter } from './types.js';
 
 export interface ResolvedModel {
@@ -20,6 +21,7 @@ export interface AdapterFactory {
 
 export class ProviderRegistry {
   private adapters = new Map<string, ProviderAdapter>();
+  private promptedAdapters = new Map<string, ProviderAdapter>();
 
   constructor(
     private config: MantisConfig,
@@ -29,10 +31,18 @@ export class ProviderRegistry {
 
   resolve(modelRef: string): ResolvedModel {
     const { providerId, modelId } = parseModelRef(modelRef, this.config);
-    const adapter = this.getAdapter(providerId);
     const ref = `${providerId}/${modelId}`;
     const override = this.config.models[ref] ?? this.config.models[modelId];
     const profile = resolveProfile(modelId, override);
+    let adapter = this.getAdapter(providerId);
+    if (profile.toolMode === 'prompted') {
+      let wrapped = this.promptedAdapters.get(providerId);
+      if (!wrapped) {
+        wrapped = new PromptedCodecAdapter(adapter);
+        this.promptedAdapters.set(providerId, wrapped);
+      }
+      adapter = wrapped;
+    }
     return { ref, providerId, modelId, adapter, profile };
   }
 

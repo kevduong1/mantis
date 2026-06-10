@@ -1,0 +1,5 @@
+{
+  "prompt": "Receipts from this code show prices like $0.30000000000000004 and $10.5 instead of $0.30 and $10.50. Find where prices are formatted and fix it so prices always show exactly two decimals. `node test.js` must pass. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 20 }
+}

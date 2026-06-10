@@ -25,10 +25,22 @@ export function extractSummary(text: string): string {
   return text.replace(/<analysis>[\s\S]*?(<\/analysis>|$)/gi, '').trim();
 }
 
-export function buildSummaryMessage(summary: string, todos: string[]): string {
-  let text = `This session continues from a compacted conversation. Summary of everything so far:\n\n${summary}`;
+export function buildSummaryMessage(
+  summary: string,
+  todos: string[],
+  orientation?: string | null,
+  originalRequest?: string | null,
+): string {
+  let text = 'This session continues from a compacted conversation.';
+  if (originalRequest) {
+    text += `\n\nOriginal request (verbatim):\n${originalRequest}`;
+  }
+  text += `\n\nSummary of everything so far:\n\n${summary}`;
   if (todos.length > 0) {
     text += `\n\nCurrent todo list:\n${todos.join('\n')}`;
+  }
+  if (orientation) {
+    text += `\n\n[repo orientation]\n${orientation}`;
   }
   text += '\n\nContinue the task from where the summary leaves off.';
   return text;

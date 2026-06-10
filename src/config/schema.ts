@@ -71,6 +71,16 @@ export const ConfigSchema = z.object({
       model: z.string().optional(),
     })
     .default({ warnRatio: 0.7, pruneRatio: 0.75, triggerRatio: 0.85, keepLastMessages: 8 }),
+  /** Commands run when the model finishes a turn that edited files (e.g. "npm run typecheck"). */
+  checks: z.array(z.string()).default([]),
+  orientation: z
+    .object({
+      /** Inject a repo map as a synthetic message on the first turn (and after compaction). */
+      autoOrient: z.boolean().default(true),
+      /** Override the map's token budget (default ~2% of usable context). */
+      mapTokens: z.number().int().positive().optional(),
+    })
+    .default({ autoOrient: true }),
   maxStepsPerTurn: z.number().int().min(1).default(40),
   /** Generate a session title with the model after the first turn. */
   sessionTitles: z.boolean().default(true),
@@ -81,8 +91,10 @@ export type ProviderEntry = z.infer<typeof ProviderEntrySchema>;
 export type ModelOverride = z.infer<typeof ModelOverrideSchema>;
 
 export const DEFAULT_PROVIDERS: Record<string, ProviderEntry> = {
-  ollama: { type: 'openai-compat', baseUrl: 'http://localhost:11434/v1' },
-  lmstudio: { type: 'openai-compat', baseUrl: 'http://localhost:1234/v1' },
+  // 127.0.0.1, not localhost: Node may try ::1 first, and Ollama/LM Studio
+  // bind IPv4-only by default.
+  ollama: { type: 'openai-compat', baseUrl: 'http://127.0.0.1:11434/v1' },
+  lmstudio: { type: 'openai-compat', baseUrl: 'http://127.0.0.1:1234/v1' },
   openrouter: { type: 'openai-compat', baseUrl: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENROUTER_API_KEY' },
   openai: { type: 'openai-compat', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY' },
   anthropic: { type: 'anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY' },

@@ -42,6 +42,10 @@ export interface UserMessage {
     compactSummary?: boolean;
     /** True for engine-generated messages (reminders, step-limit notices). */
     synthetic?: boolean;
+    /** True for harness-injected repo orientation maps. */
+    orientation?: boolean;
+    /** True for /explore context packs. */
+    contextPack?: boolean;
   };
 }
 

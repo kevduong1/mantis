@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isBinaryFile } from '../util/fsx.js';
+import { pathSuggestion } from './suggest.js';
 import { numberedLineWindow } from './truncate.js';
 import { toolError, type ToolDef } from './types.js';
 
@@ -18,14 +19,17 @@ export const readTool: ToolDef<typeof schema> = {
   description: 'Read a file. Returns "lineNumber:content" lines.',
   schema,
   readOnly: true,
-  async run(ctx, args) {
+  async run(ctx, args, signal) {
     const abs = path.resolve(ctx.cwd, args.path);
 
     let st;
     try {
       st = await fs.stat(abs);
     } catch {
-      return toolError(`File not found: ${args.path}. Check the path (try glob or grep to locate it).`);
+      const suggestion = await pathSuggestion(ctx, args.path, signal);
+      return toolError(
+        `File not found: ${args.path}.${suggestion || ' Check the path (try glob or grep to locate it).'}`,
+      );
     }
     if (st.isDirectory()) {
       return toolError(`${args.path} is a directory — use glob to list files in it.`);

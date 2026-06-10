@@ -25,7 +25,14 @@ export const MessageSchema: z.ZodType<Message> = z.discriminatedUnion('role', [
   z.object({
     role: z.literal('user'),
     content: z.string(),
-    meta: z.object({ compactSummary: z.boolean().optional(), synthetic: z.boolean().optional() }).optional(),
+    meta: z
+      .object({
+        compactSummary: z.boolean().optional(),
+        synthetic: z.boolean().optional(),
+        orientation: z.boolean().optional(),
+        contextPack: z.boolean().optional(),
+      })
+      .optional(),
   }),
   z.object({
     role: z.literal('assistant'),

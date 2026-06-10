@@ -29,3 +29,4 @@ export type {
 } from './providers/types.js';
 export type { MantisConfig } from './config/schema.js';
 export type { ToolDef, ToolContext, ToolOutput } from './tools/types.js';
+export { bootstrapNetwork } from './util/net-bootstrap.js';

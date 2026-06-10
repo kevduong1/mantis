@@ -1,0 +1,5 @@
+{
+  "prompt": "`node test.js` fails: describe() always returns undefined. The bug is somewhere in lib/codes.js. Find it and fix it. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 20 }
+}

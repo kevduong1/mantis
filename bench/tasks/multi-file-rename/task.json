@@ -1,0 +1,5 @@
+{
+  "prompt": "Rename the function loadCfg to loadConfig across this codebase: the definition, the export, and every call site. `node test.js` must pass. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 20 }
+}

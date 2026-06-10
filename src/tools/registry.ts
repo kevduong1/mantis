@@ -5,13 +5,13 @@ import type { WireTool } from '../providers/types.js';
 import type { ToolDef } from './types.js';
 
 const PROFILE_TIERS: Record<'minimal' | 'core' | 'full', string[]> = {
-  minimal: ['read', 'write', 'edit', 'bash'],
-  core: ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'todo_write'],
-  full: ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'todo_write', 'task'],
+  minimal: ['read', 'write', 'edit', 'edit_lines', 'bash'],
+  core: ['read', 'write', 'edit', 'edit_lines', 'bash', 'grep', 'glob', 'outline', 'todo_write'],
+  full: ['read', 'write', 'edit', 'edit_lines', 'bash', 'grep', 'glob', 'outline', 'todo_write', 'task'],
 };
 
 /** Tools allowed while in plan mode (mutating tools are removed entirely). */
-const PLAN_MODE_TOOLS = new Set(['read', 'grep', 'glob', 'bash', 'todo_write', 'task', 'exit_plan_mode']);
+const PLAN_MODE_TOOLS = new Set(['read', 'grep', 'glob', 'outline', 'bash', 'todo_write', 'task', 'exit_plan_mode']);
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDef>();

@@ -1,6 +1,6 @@
 import type { PermissionMode } from '../engine/events.js';
 import type { ModelProfile } from '../providers/profiles.js';
-import { buildCorePrompt, PLAN_MODE_ADDENDUM, SUBAGENT_CORE_PROMPT } from './core.js';
+import { buildCorePrompt, planModeAddendum, SUBAGENT_CORE_PROMPT } from './core.js';
 import { buildEnvBlock } from './env.js';
 import { loadProjectDoc } from './project-doc.js';
 
@@ -40,7 +40,10 @@ export async function buildSystemPrompt(opts: SystemPromptOptions): Promise<stri
     parts.push(opts.profile.promptHints.join('\n'));
   }
 
-  if (opts.mode === 'plan') parts.push(PLAN_MODE_ADDENDUM);
+  if (opts.mode === 'plan') {
+    const names = opts.toolNames ?? [];
+    parts.push(planModeAddendum({ hasTask: names.includes('task'), hasOutline: names.includes('outline') }));
+  }
 
   return parts.join('\n\n');
 }

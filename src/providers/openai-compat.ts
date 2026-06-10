@@ -59,7 +59,13 @@ export class OpenAICompatAdapter implements ProviderAdapter {
     if (this.opts.apiKey) headers.authorization = `Bearer ${this.opts.apiKey}`;
 
     const url = `${this.opts.baseUrl.replace(/\/$/, '')}/chat/completions`;
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    } catch (err) {
+      if (err instanceof Error) (err as Error & { requestUrl?: string }).requestUrl = url;
+      throw err;
+    }
 
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');

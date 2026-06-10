@@ -8,6 +8,7 @@ export type FileFreshness = 'untracked' | 'fresh' | 'stale' | 'missing';
  */
 export class FileTracker {
   private seen = new Map<string, { mtimeMs: number; size: number }>();
+  private written = new Set<string>();
 
   async recordRead(absPath: string): Promise<void> {
     try {
@@ -20,7 +21,13 @@ export class FileTracker {
 
   /** Call after the engine itself writes the file, so its own edit isn't "stale". */
   async recordWrite(absPath: string): Promise<void> {
+    this.written.add(absPath);
     await this.recordRead(absPath);
+  }
+
+  /** True when the agent wrote this file during the session (line numbers may have drifted). */
+  wasWritten(absPath: string): boolean {
+    return this.written.has(absPath);
   }
 
   has(absPath: string): boolean {

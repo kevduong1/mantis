@@ -61,7 +61,17 @@ describe('agent loop', () => {
     expect(req.system).toContain('You are mantis');
     expect(req.messages.at(-1)).toMatchObject({ role: 'user', content: 'hi' });
     // 32k-context profile resolves to the "core" tool tier
-    expect(req.tools?.map((t) => t.name)).toEqual(['read', 'write', 'edit', 'bash', 'grep', 'glob', 'todo_write']);
+    expect(req.tools?.map((t) => t.name)).toEqual([
+      'read',
+      'write',
+      'edit',
+      'edit_lines',
+      'bash',
+      'grep',
+      'glob',
+      'outline',
+      'todo_write',
+    ]);
 
     // transcript persisted
     const sessions = await listSessions(workDir);

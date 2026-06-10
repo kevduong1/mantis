@@ -62,12 +62,14 @@ export class AnthropicAdapter implements ProviderAdapter {
     };
     if (this.opts.apiKey) headers['x-api-key'] = this.opts.apiKey;
 
-    const res = await fetch(`${this.baseUrl}/v1/messages`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
+    const url = `${this.baseUrl}/v1/messages`;
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    } catch (err) {
+      if (err instanceof Error) (err as Error & { requestUrl?: string }).requestUrl = url;
+      throw err;
+    }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
       const retryAfter = res.headers.get('retry-after');

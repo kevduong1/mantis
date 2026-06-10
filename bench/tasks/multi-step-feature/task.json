@@ -1,0 +1,5 @@
+{
+  "prompt": "Implement a `complete` command for this todo CLI: add completeItem(store, id) to src/store.js (sets the item's done flag to true; throws an Error on an unknown id) and export it, then wire `complete <id>` into runCommand in src/cli.js (it should save the store and return [`completed <id>`]). `node test.js` must pass. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 30 }
+}

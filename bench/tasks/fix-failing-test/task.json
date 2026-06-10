@@ -1,0 +1,5 @@
+{
+  "prompt": "The test suite is failing. Run `node test.js`, find the bug, and fix it in lib/stats.js. Do not modify test.js.",
+  "grade": "./grade.sh",
+  "budget": { "maxSteps": 15 }
+}
