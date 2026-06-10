@@ -8,6 +8,8 @@ import type { Message, TodoItem } from './messages.js';
  */
 export class AgentState {
   messages: Message[] = [];
+  /** Persisted entry id for each live message (parallel to `messages`). */
+  msgIds: string[] = [];
   todos: TodoItem[] = [];
   title?: string;
   private msgSeq = 1;
@@ -20,8 +22,15 @@ export class AgentState {
   ) {}
 
   /** Seeds state from a resumed session. */
-  hydrate(opts: { messages: Message[]; todos: TodoItem[]; nextMsgSeq: number; title?: string }): void {
+  hydrate(opts: {
+    messages: Message[];
+    msgIds?: string[];
+    todos: TodoItem[];
+    nextMsgSeq: number;
+    title?: string;
+  }): void {
     this.messages = opts.messages;
+    this.msgIds = opts.msgIds ?? opts.messages.map((_, i) => `r${i}`);
     this.todos = opts.todos;
     this.msgSeq = opts.nextMsgSeq;
     this.title = opts.title;
@@ -30,8 +39,15 @@ export class AgentState {
   async appendMessage(m: Message): Promise<string> {
     const id = `m${this.msgSeq++}`;
     this.messages.push(m);
+    this.msgIds.push(id);
     await this.store?.append({ t: 'msg', id, ts: Date.now(), m });
     return id;
+  }
+
+  /** Replace the live context (compaction). Arrays must stay parallel. */
+  setLiveContext(messages: Message[], msgIds: string[]): void {
+    this.messages = messages;
+    this.msgIds = msgIds;
   }
 
   async setTodos(todos: TodoItem[]): Promise<void> {

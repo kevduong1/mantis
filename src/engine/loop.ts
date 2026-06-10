@@ -34,8 +34,10 @@ export interface TurnRuntime {
   steering: SteeringQueue;
   toolContext: ToolContext;
   maxSteps?: number;
-  /** Hook for compaction (wired in a later phase). */
-  beforeStep?: () => Promise<void>;
+  /** Compaction hook: runs before each model request. */
+  beforeStep?: (signal: AbortSignal) => Promise<void>;
+  /** Token-ledger hook: usage from a completed step + request message count. */
+  onStepUsage?: (usage: Usage, messageCountInRequest: number) => void;
 }
 
 export interface TurnResult {
@@ -66,7 +68,13 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
     }
     if (step > maxSteps && !noToolsFinal) break;
 
-    await rt.beforeStep?.();
+    try {
+      await rt.beforeStep?.(rt.signal);
+    } catch (err) {
+      if (!rt.signal.aborted) {
+        log('warn', 'beforeStep hook failed', { error: describeError(err) });
+      }
+    }
     rt.events.emit({ type: 'step-start', turnId, step, model: rt.resolved.ref });
 
     const profile = rt.resolved.profile;
@@ -139,6 +147,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
 
     if (usage.promptTokens !== undefined || usage.completionTokens !== undefined) {
       finalUsage = usage;
+      rt.onStepUsage?.(usage, req.messages.length);
     }
 
     // ---- finalize assistant message ----------------------------------------

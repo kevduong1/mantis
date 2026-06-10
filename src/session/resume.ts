@@ -6,6 +6,8 @@ export interface RebuiltSession {
   meta?: MetaEntry;
   /** Live context: what gets sent to the model (post-compaction-boundary). */
   messages: Message[];
+  /** Persisted entry id per live message (parallel to `messages`). */
+  msgIds: string[];
   /** Full transcript (for history display). */
   allMessages: Message[];
   todos: TodoItem[];
@@ -27,6 +29,8 @@ export function rebuildSession(entries: SessionEntry[]): RebuiltSession {
   let model: string | undefined;
   let title: string | undefined;
   let lastCompact: CompactEntry | undefined;
+  /** Count of msg entries seen when the last compact entry appeared. */
+  let compactAtMsgCount = 0;
 
   for (const entry of entries) {
     switch (entry.t) {
@@ -51,6 +55,7 @@ export function rebuildSession(entries: SessionEntry[]): RebuiltSession {
         break;
       case 'compact':
         lastCompact = entry;
+        compactAtMsgCount = msgEntries.length;
         break;
       case 'plan':
         break;
@@ -65,13 +70,22 @@ export function rebuildSession(entries: SessionEntry[]): RebuiltSession {
 
   const allMessages = msgEntries.map((e) => e.m);
 
-  // Live context starts at the compaction summary message (inclusive).
-  let liveStart = 0;
+  // Live context: without compaction it's everything; with compaction it's
+  // [summary, ...kept verbatim, ...messages persisted after the compact entry].
+  let liveEntries: MsgEntry[];
   if (lastCompact) {
-    const idx = msgEntries.findIndex((e) => e.id === lastCompact.summaryMsgId);
-    if (idx !== -1) liveStart = idx;
+    const byId = new Map(msgEntries.map((e) => [e.id, e]));
+    const summary = byId.get(lastCompact.summaryMsgId);
+    const kept = lastCompact.keep
+      .map((id) => byId.get(id))
+      .filter((e): e is MsgEntry => e !== undefined);
+    const after = msgEntries.slice(compactAtMsgCount);
+    liveEntries = summary ? [summary, ...kept, ...after] : [...kept, ...after];
+  } else {
+    liveEntries = msgEntries;
   }
-  const messages = repairDanglingToolCalls(allMessages.slice(liveStart));
+
+  const repaired = repairDanglingToolCalls(liveEntries.map((e) => ({ id: e.id, m: e.m })));
 
   let lastUsage: Usage | undefined;
   for (let i = allMessages.length - 1; i >= 0; i--) {
@@ -82,34 +96,51 @@ export function rebuildSession(entries: SessionEntry[]): RebuiltSession {
     }
   }
 
-  return { meta, messages, allMessages, todos, mode, model, title, nextMsgSeq, lastUsage, lastCompact };
+  return {
+    meta,
+    messages: repaired.map((r) => r.m),
+    msgIds: repaired.map((r) => r.id),
+    allMessages,
+    todos,
+    mode,
+    model,
+    title,
+    nextMsgSeq,
+    lastUsage,
+    lastCompact,
+  };
 }
 
 /**
  * A crash between an assistant tool call and its results would leave the wire
  * conversation invalid; synthesize interrupted results for any dangling calls.
  */
-function repairDanglingToolCalls(messages: Message[]): Message[] {
-  const out: Message[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i] as Message;
-    out.push(m);
+function repairDanglingToolCalls(items: Array<{ id: string; m: Message }>): Array<{ id: string; m: Message }> {
+  const out: Array<{ id: string; m: Message }> = [];
+  let synth = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i] as { id: string; m: Message };
+    out.push(item);
+    const m = item.m;
     if (m.role !== 'assistant' || !m.toolCalls?.length) continue;
 
     const answered = new Set<string>();
-    for (let j = i + 1; j < messages.length; j++) {
-      const next = messages[j] as Message;
+    for (let j = i + 1; j < items.length; j++) {
+      const next = (items[j] as { id: string; m: Message }).m;
       if (next.role !== 'toolResult') break;
       answered.add(next.toolCallId);
     }
     for (const call of m.toolCalls) {
       if (!answered.has(call.id)) {
         out.push({
-          role: 'toolResult',
-          toolCallId: call.id,
-          toolName: call.name,
-          content: '[interrupted — no result recorded]',
-          isError: true,
+          id: `synth${synth++}`,
+          m: {
+            role: 'toolResult',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: '[interrupted — no result recorded]',
+            isError: true,
+          },
         });
       }
     }

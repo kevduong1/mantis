@@ -3,6 +3,7 @@ import { BUILTIN_COMMANDS } from '../commands/builtins.js';
 import { loadCustomCommands } from '../commands/custom.js';
 import { CommandRegistry } from '../commands/registry.js';
 import type { CommandApi } from '../commands/types.js';
+import { CompactionController } from '../compaction/policy.js';
 import { loadConfig, type DeepPartial } from '../config/load.js';
 import type { MantisConfig } from '../config/schema.js';
 import { setConfigValue } from '../config/write.js';
@@ -95,6 +96,7 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
     store = new SessionStore(target.path);
     hydrate = {
       messages: rebuilt.messages,
+      msgIds: rebuilt.msgIds,
       todos: rebuilt.todos,
       nextMsgSeq: rebuilt.nextMsgSeq,
       title: rebuilt.title,
@@ -129,6 +131,8 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
     resumed,
     permissionHandler: opts.permissionHandler,
   });
+  // Tier-a pruning is in-memory only; the next turn's beforeStep re-derives it
+  // from the same thresholds if the resumed context is still under pressure.
   if (hydrate) engine.stateRef.hydrate(hydrate);
   await engine.loadCommands();
   await engine.refreshSystemPrompt();
@@ -153,6 +157,7 @@ export class Engine {
   private discovery: FileDiscoveryBackend = new DefaultDiscovery();
   private fileTracker = new FileTracker();
   private steering = new SteeringQueue();
+  private compaction!: CompactionController;
   private engineAbort = new AbortController();
   private turnAbort: AbortController | null = null;
   private turnChain: Promise<unknown> = Promise.resolve();
@@ -200,6 +205,35 @@ export class Engine {
     this.tools.register(grepTool);
     this.tools.register(globTool);
     this.tools.register(todoTool);
+
+    this.compaction = this.makeCompactionController();
+  }
+
+  private makeCompactionController(): CompactionController {
+    return new CompactionController({
+      events: this.events,
+      getState: () => this.stateRef,
+      getResolved: () => this.resolved,
+      getSummarizer: () => {
+        const ref = this.resolved.profile.compaction?.model ?? this.config.compaction.model;
+        if (ref) {
+          try {
+            return this.registry.resolve(ref);
+          } catch {
+            // fall through to the session model
+          }
+        }
+        return this.resolved;
+      },
+      getSystemPrompt: () => this.systemPrompt,
+      thresholds: () => ({
+        warnRatio: this.resolved.profile.compaction?.warnRatio ?? this.config.compaction.warnRatio,
+        pruneRatio: this.resolved.profile.compaction?.pruneRatio ?? this.config.compaction.pruneRatio,
+        triggerRatio: this.resolved.profile.compaction?.triggerRatio ?? this.config.compaction.triggerRatio,
+        keepLastMessages:
+          this.resolved.profile.compaction?.keepLastMessages ?? this.config.compaction.keepLastMessages,
+      }),
+    });
   }
 
   get sessionId(): string {
@@ -279,27 +313,35 @@ export class Engine {
       listSessions: () => this.listSessions(),
       setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
       contextBreakdown: () => this.contextBreakdown(),
+      compact: (instructions) => this.compact(instructions),
       commands: () => this.commands.list(),
     };
   }
 
-  /** Rough context accounting until the real ledger lands (phase 4). */
+  /** Manual /compact. */
+  async compact(instructions?: string): Promise<void> {
+    if (this.turnActive) {
+      throw new Error('a turn is running — wait for it to finish (or press esc) before compacting');
+    }
+    if (this.stateRef.messages.length < 2) {
+      throw new Error('nothing to compact yet');
+    }
+    const result = await this.compaction.compact(this.engineAbort.signal, 'manual', instructions);
+    if (!result.ok) throw new Error(result.error ?? 'compaction failed');
+  }
+
   private contextBreakdown(): { usedTokens: number; budgetTokens: number; sections: Array<[string, number]> } {
-    const profile = this.resolved.profile;
+    const { usedTokens, budgetTokens } = this.compaction.usage();
     const system = estimateTokens(this.systemPrompt);
-    const toolSchemas = 900;
-    const messages = this.stateRef.messages.reduce(
-      (acc, m) => acc + estimateTokens(typeof m.content === 'string' ? m.content : '') + 8,
-      0,
-    );
-    const budget = profile.contextWindow - profile.maxOutputTokens;
+    const messages = Math.max(0, usedTokens - system - 900);
     return {
-      usedTokens: system + toolSchemas + messages,
-      budgetTokens: budget,
+      usedTokens,
+      budgetTokens,
       sections: [
         ['system prompt', system],
-        ['tool schemas', toolSchemas],
+        ['tool schemas', 900],
         ['messages', messages],
+        ['free', Math.max(0, budgetTokens - usedTokens)],
       ],
     };
   }
@@ -321,6 +363,7 @@ export class Engine {
     });
     this.stateRef = new AgentState(sessionId, this.store, this.stateRef.mode, this.resolved.ref);
     this.fileTracker = new FileTracker();
+    this.compaction = this.makeCompactionController();
     this.events.emit({ type: 'session', sessionId, model: this.resolved.ref, cwd: this.cwd, resumed: false });
     this.events.emit({ type: 'todos', todos: [] });
     return { sessionId };
@@ -347,6 +390,8 @@ export class Engine {
             signal: controller.signal,
             steering: this.steering,
             toolContext: this.buildToolContext(),
+            beforeStep: (signal) => this.compaction.beforeStep(signal),
+            onStepUsage: (usage, count) => this.compaction.recordUsage(usage, count),
           });
           void this.maybeGenerateTitle(next);
         } finally {

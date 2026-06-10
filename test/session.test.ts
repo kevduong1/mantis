@@ -94,7 +94,7 @@ describe('rebuildSession', () => {
       { t: 'msg', id: 'm1', ts: 1, m: { role: 'user', content: 'old stuff' } },
       { t: 'msg', id: 'm2', ts: 2, m: { role: 'assistant', content: 'old reply' } },
       { t: 'msg', id: 'm3', ts: 3, m: { role: 'user', content: 'SUMMARY', meta: { compactSummary: true } } },
-      { t: 'compact', ts: 4, kind: 'auto', summaryMsgId: 'm3' },
+      { t: 'compact', ts: 4, kind: 'auto', summaryMsgId: 'm3', keep: [] },
       { t: 'msg', id: 'm4', ts: 5, m: { role: 'user', content: 'new question' } },
     ]);
     expect(rebuilt.allMessages).toHaveLength(4);

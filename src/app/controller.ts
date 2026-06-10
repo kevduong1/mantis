@@ -264,6 +264,25 @@ export class AppController {
         this.statusBar.update({ contextPct: ev.ratio });
         break;
 
+      case 'compaction': {
+        if (ev.phase === 'start') {
+          this.mountSpinner('compacting context…');
+        } else if (ev.phase === 'end') {
+          const detail =
+            ev.tokensBefore !== undefined && ev.tokensAfter !== undefined
+              ? ` ${Math.round(ev.tokensBefore / 1000)}k → ${Math.round(ev.tokensAfter / 1000)}k tokens`
+              : '';
+          this.tui.commit([
+            t.dim(`${t.glyphs.bullet} ${ev.kind === 'prune' ? 'pruned old tool output' : 'compacted context'}${detail}`),
+          ]);
+          if (!this.engine.state().turnActive) this.unmountSpinner();
+        } else {
+          this.tui.commit([t.warning(`${t.glyphs.bullet} compaction failed: ${ev.error ?? 'unknown error'}`)]);
+          if (!this.engine.state().turnActive) this.unmountSpinner();
+        }
+        break;
+      }
+
       case 'mode':
         this.statusBar.update({ mode: ev.mode });
         break;

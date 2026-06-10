@@ -83,6 +83,8 @@ export const CompactEntrySchema = z.object({
   ts: z.number(),
   kind: z.enum(['auto', 'manual']),
   summaryMsgId: z.string(),
+  /** Ids of pre-compaction messages kept verbatim in the live context. */
+  keep: z.array(z.string()).default([]),
   tokensBefore: z.number().optional(),
   tokensAfter: z.number().optional(),
 });

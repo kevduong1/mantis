@@ -146,6 +146,21 @@ const context: Command = {
   },
 };
 
+const compact: Command = {
+  name: 'compact',
+  description: 'summarize the conversation to free context (/compact [focus])',
+  async run(api, args) {
+    if (!api.compact) return { kind: 'message', level: 'warn', text: 'compaction not available' };
+    await api.compact(args === '' ? undefined : args);
+    const info = api.contextBreakdown?.();
+    const pct = info && info.budgetTokens > 0 ? Math.round((info.usedTokens / info.budgetTokens) * 100) : null;
+    return {
+      kind: 'message',
+      text: `compacted${pct !== null ? ` — context now ~${pct}%` : ''}`,
+    };
+  },
+};
+
 export const BUILTIN_COMMANDS: Command[] = [
   help,
   model,
@@ -155,6 +170,7 @@ export const BUILTIN_COMMANDS: Command[] = [
   newSession,
   sessions,
   context,
+  compact,
 ];
 
 /** Rough estimator used by the /context stub until the ledger lands. */
