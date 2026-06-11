@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { globalConfigPath, mantisHome, projectSettingsPath } from '../session/paths.js';
 import { atomicWrite, ensureDir, fileExists } from '../util/fsx.js';
+import { readAuth } from './auth.js';
 import { ConfigSchema, DEFAULT_PROVIDERS, defaultConfig, type MantisConfig } from './schema.js';
 
 export interface LoadConfigOptions {
@@ -61,6 +62,13 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
   // Ensure built-in providers exist unless the user overrode them.
   const config = parsed.data;
   config.providers = { ...DEFAULT_PROVIDERS, ...config.providers };
+
+  // Keys saved via /models (~/.mantis/auth.json) win over config apiKey/env.
+  const auth = await readAuth();
+  for (const [providerId, key] of Object.entries(auth)) {
+    const entry = config.providers[providerId];
+    if (entry) entry.apiKey = key;
+  }
   return { config, globalPath, projectPath, warnings };
 }
 

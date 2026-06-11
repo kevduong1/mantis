@@ -82,6 +82,43 @@ describe('CommandRegistry', () => {
     expect(switched).toBe('ollama/qwen2.5-coder:7b');
   });
 
+  it('lists providers and key status via /models', async () => {
+    const reg = new CommandRegistry();
+    for (const c of BUILTIN_COMMANDS) reg.register(c);
+    const result = await reg.execute('/models', fakeApi());
+    expect(result?.kind).toBe('message');
+    const text = result?.kind === 'message' ? result.text : '';
+    expect(text).toContain('ollama');
+    expect(text).toContain('anthropic');
+    expect(text).toContain('/models <provider> <api-key>');
+  });
+
+  it('saves and clears api keys via /models', async () => {
+    const reg = new CommandRegistry();
+    for (const c of BUILTIN_COMMANDS) reg.register(c);
+    const calls: Array<[string, string | null]> = [];
+    const api = fakeApi({
+      setApiKey: async (provider, key) => {
+        calls.push([provider, key]);
+        return { file: '/tmp/auth.json', replaced: key !== null };
+      },
+    });
+
+    const saved = await reg.execute('/models anthropic sk-ant-secret-1234', api);
+    expect(calls).toEqual([['anthropic', 'sk-ant-secret-1234']]);
+    const savedText = saved?.kind === 'message' ? saved.text : '';
+    expect(savedText).toContain('…1234');
+    expect(savedText).toContain('overwrote');
+    expect(savedText).not.toContain('sk-ant-secret-1234');
+
+    const cleared = await reg.execute('/models anthropic clear', api);
+    expect(calls[1]).toEqual(['anthropic', null]);
+    expect(cleared?.kind === 'message' && cleared.text).toContain('removed');
+
+    const usage = await reg.execute('/models anthropic', api);
+    expect(usage?.kind === 'message' && usage.level).toBe('warn');
+  });
+
   it('redacts api keys in /config output', async () => {
     const reg = new CommandRegistry();
     for (const c of BUILTIN_COMMANDS) reg.register(c);

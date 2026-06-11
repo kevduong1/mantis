@@ -1,3 +1,4 @@
+import { readAuth } from '../config/auth.js';
 import type { PermissionMode } from '../engine/events.js';
 import { estimateTokens } from '../util/tokens.js';
 import type { Command } from './types.js';
@@ -38,6 +39,56 @@ const model: Command = {
     }
     await api.setModel(args);
     return { kind: 'message', text: `model switched to ${api.engineState().model}` };
+  },
+};
+
+const mask = (key: string): string => `…${key.slice(-4)}`;
+
+const models: Command = {
+  name: 'models',
+  description: 'list providers / save an API key (/models <provider> <key>)',
+  async run(api, args) {
+    const parts = args.split(/\s+/).filter((s) => s !== '');
+
+    if (parts.length === 0) {
+      const auth = await readAuth();
+      const lines = Object.entries(api.config.providers).map(([id, entry]) => {
+        const saved = auth[id];
+        const status = saved
+          ? `key: saved ${mask(saved)}`
+          : entry.apiKey
+            ? `key: config ${mask(entry.apiKey)}`
+            : entry.apiKeyEnv && process.env[entry.apiKeyEnv]
+              ? `key: env ${entry.apiKeyEnv}`
+              : entry.apiKeyEnv
+                ? `key: none (reads ${entry.apiKeyEnv})`
+                : 'key: none';
+        return `  ${id.padEnd(12)} ${entry.type.padEnd(13)} ${(entry.baseUrl ?? '').padEnd(36)} ${status}`;
+      });
+      lines.push(
+        '',
+        'save/overwrite a key:  /models <provider> <api-key>',
+        'remove a saved key:    /models <provider> clear',
+      );
+      return { kind: 'message', text: lines.join('\n') };
+    }
+
+    if (!api.setApiKey) return { kind: 'message', level: 'warn', text: 'API key storage not available' };
+    const provider = parts[0] as string;
+    if (parts.length < 2) {
+      return { kind: 'message', level: 'warn', text: 'usage: /models <provider> <api-key> (or "clear")' };
+    }
+    const key = parts.slice(1).join(' ');
+
+    if (key === 'clear') {
+      const { file } = await api.setApiKey(provider, null);
+      return { kind: 'message', text: `removed saved key for ${provider} from ${file}` };
+    }
+    const { file, replaced } = await api.setApiKey(provider, key);
+    return {
+      kind: 'message',
+      text: `saved API key ${mask(key)} for ${provider} in ${file}${replaced ? ' (overwrote previous key)' : ''}`,
+    };
   },
 };
 
@@ -246,6 +297,7 @@ const compact: Command = {
 export const BUILTIN_COMMANDS: Command[] = [
   help,
   model,
+  models,
   permissions,
   config,
   todos,

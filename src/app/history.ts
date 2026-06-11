@@ -36,6 +36,9 @@ export class HistoryStore implements HistoryProvider {
   }
 
   push(text: string): void {
+    // Never persist pasted secrets: "/models <provider> <key>" → "/models <provider>".
+    const secret = /^(\/models\s+\S+)\s+\S+/.exec(text);
+    if (secret) text = secret[1] as string;
     if (this.entries[this.entries.length - 1] === text) return; // consecutive dedupe
     this.entries.push(text);
     if (this.entries.length > MAX_ENTRIES) this.entries.shift();

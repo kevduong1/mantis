@@ -6,7 +6,8 @@ TypeScript CLI coding agent for small local LLMs. Node 22+, ESM, strict TS, zero
 - build: `npm run build` (tsup → dist/)
 - test: `npm test` (vitest, ~390 tests, all offline)
 - typecheck: `npm run typecheck`
-- run from source: `npm run dev`
+- run from source: `npm run dev`; installed command: `mantis` (`npm link` after build)
+- API keys: `/models <provider> <key>` saves to `~/.mantis/auth.json` (wins over config `apiKey`/env; `config/auth.ts`)
 - bench one prompt: `npx tsx bench/run.ts --model <ref> --cwd <dir> [--overrides json] "<prompt>"`
 - bench suite (graded tasks, pass@k): `npx tsx bench/suite.ts --model <ref> [--runs N] [--label x] [--out r.jsonl]`; diff two runs: `npx tsx bench/compare.ts a.jsonl b.jsonl`
 

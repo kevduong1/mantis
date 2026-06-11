@@ -26,6 +26,8 @@ export interface CommandApi {
   setAgentMaxConcurrency?(n: number): void;
   agentInfo?(): { maxConcurrency: number; defs: Array<{ name: string; description: string }> };
   setConfigValue(scope: 'global' | 'project', key: string, value: string): Promise<string>;
+  /** Save (or clear, with null) a provider API key in ~/.mantis/auth.json. */
+  setApiKey?(provider: string, key: string | null): Promise<{ file: string; replaced: boolean }>;
   /** All registered commands (for /help and autocomplete). */
   commands(): Array<{ name: string; description: string }>;
 }

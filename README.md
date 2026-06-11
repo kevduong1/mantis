@@ -9,17 +9,18 @@ mantis is built around one idea: small models need a harness that spends tokens 
 ```sh
 npm install
 npm run build
+npm link             # installs the `mantis` command globally
 
 # point it at any OpenAI-compatible server
-node dist/cli.js --model ollama/qwen2.5-coder:14b
-node dist/cli.js --model lmstudio/devstral-small
-node dist/cli.js --model anthropic/claude-haiku-4-5   # needs ANTHROPIC_API_KEY
+mantis --model ollama/qwen2.5-coder:14b
+mantis --model lmstudio/devstral-small
+mantis --model anthropic/claude-haiku-4-5   # needs an API key (see below)
 
 # non-interactive
-node dist/cli.js -p "explain the build setup" --yolo
+mantis -p "explain the build setup" --yolo
 ```
 
-During development: `npm run dev` (tsx). Tests: `npm test`.
+During development: `npm run dev` (tsx; `npm link` serves the last `npm run build`). Tests: `npm test`.
 
 ## Providers
 
@@ -33,6 +34,10 @@ One OpenAI-compatible adapter covers Ollama, LM Studio, llama.cpp, vLLM, OpenRou
   }
 }
 ```
+
+### API keys
+
+Paste a key in the TUI with `/models <provider> <api-key>` — it's saved to `~/.mantis/auth.json` (mode 600) and takes effect immediately; running it again overwrites the key, `/models <provider> clear` removes it. `/models` alone lists every provider and where its key comes from. Resolution order: saved key (auth.json) → `apiKey` in config → the provider's `apiKeyEnv` env var (e.g. `ANTHROPIC_API_KEY`). Pasted keys are never written to prompt history.
 
 ### Corporate networks (TLS interception, proxies)
 

@@ -46,6 +46,12 @@ export class ProviderRegistry {
     return { ref, providerId, modelId, adapter, profile };
   }
 
+  /** Drop cached adapters so the next resolve picks up new credentials. */
+  invalidate(providerId: string): void {
+    this.adapters.delete(providerId);
+    this.promptedAdapters.delete(providerId);
+  }
+
   getAdapter(providerId: string): ProviderAdapter {
     const cached = this.adapters.get(providerId);
     if (cached) return cached;

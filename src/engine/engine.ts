@@ -5,6 +5,7 @@ import { loadCustomCommands } from '../commands/custom.js';
 import { CommandRegistry } from '../commands/registry.js';
 import type { CommandApi } from '../commands/types.js';
 import { CompactionController } from '../compaction/policy.js';
+import { setAuthKey } from '../config/auth.js';
 import { loadConfig, type DeepPartial } from '../config/load.js';
 import type { MantisConfig } from '../config/schema.js';
 import { setConfigValue } from '../config/write.js';
@@ -389,6 +390,7 @@ export class Engine {
       listSessions: () => this.listSessions(),
       resumeSession: (id) => this.resumeSession(id),
       setConfigValue: (scope, key, value) => setConfigValue(scope, this.cwd, key, value),
+      setApiKey: (provider, key) => this.setApiKey(provider, key),
       contextBreakdown: () => this.contextBreakdown(),
       compact: (instructions) => this.compact(instructions),
       explore: (question) => this.explore(question),
@@ -751,6 +753,23 @@ export class Engine {
     await this.stateRef.setModel(this.resolved.ref);
     await this.refreshSystemPrompt();
     this.events.emit({ type: 'model', model: this.resolved.ref });
+  }
+
+  /** Save (or clear) a provider API key and make it effective immediately. */
+  async setApiKey(provider: string, key: string | null): Promise<{ file: string; replaced: boolean }> {
+    const entry = this.config.providers[provider];
+    if (!entry) {
+      const known = Object.keys(this.config.providers).join(', ');
+      throw new Error(`unknown provider "${provider}" (configured: ${known})`);
+    }
+    const result = await setAuthKey(provider, key);
+    if (key === null) delete entry.apiKey;
+    else entry.apiKey = key;
+    this.registry.invalidate(provider);
+    if (this.resolved.providerId === provider) {
+      this.resolved = this.registry.resolve(this.resolved.ref);
+    }
+    return result;
   }
 
   async refreshSystemPrompt(): Promise<void> {
