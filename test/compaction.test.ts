@@ -259,6 +259,94 @@ describe('auto-compaction end to end', () => {
     expect(engine.stateRef.messages[0]?.content).toContain('compacted conversation');
   });
 
+  it('counts a no-shrink summarize toward the breaker instead of resetting it', async () => {
+    // 300 long lines: the kept tail alone stays over the trigger after a
+    // "successful" summarize, which previously re-fired every step forever.
+    await fs.writeFile(
+      path.join(workDir, 'big.txt'),
+      Array.from({ length: 300 }, (_, i) => `line ${i} ${'y'.repeat(40)}`).join('\n'),
+    );
+    const tiny = {
+      'ollama/test-model': {
+        contextWindow: 3000,
+        maxOutputTokens: 500,
+        limits: { toolResultTokens: 1500 },
+      },
+    };
+    const { engine, events } = await makeEngine(
+      [
+        toolCallStep('read', { path: 'big.txt' }),
+        [
+          { type: 'text', delta: 't1' },
+          { type: 'done', stopReason: 'stop', usage: { promptTokens: 2400, completionTokens: 20 } },
+        ],
+        [{ type: 'text', delta: GOOD_SUMMARY }, { type: 'done', stopReason: 'stop', usage: {} }],
+        textStep('t2'),
+      ],
+      {
+        // keepLastMessages so large that the huge toolResult survives verbatim
+        configOverrides: { sessionTitles: false, models: tiny, compaction: { keepLastMessages: 20 } },
+      },
+    );
+
+    await engine.handleInput('read the big file');
+    await engine.handleInput('keep going');
+    await engine.dispose();
+
+    expect(events.some((e) => e.type === 'compaction' && e.phase === 'end' && e.kind === 'auto')).toBe(true);
+    expect(events.some((e) => e.type === 'status' && /freed too little/.test(e.message))).toBe(true);
+  });
+
+  it('warns once when compaction.model fails to resolve', async () => {
+    const provider = new ScriptedProvider([
+      textStep('some progress on the task happening here in detail'),
+      [{ type: 'text', delta: GOOD_SUMMARY }, { type: 'done', stopReason: 'stop', usage: {} }],
+    ]);
+    const engine = await createEngine({
+      cwd: workDir,
+      model: 'ollama/test-model',
+      adapterFactory: (id) => (id === 'ollama' ? provider : null),
+      permissionHandler: async () => ({ behavior: 'allow' }),
+      configOverrides: {
+        sessionTitles: false,
+        providers: { broken: { type: 'openai-compat' } }, // no baseUrl → resolve fails
+        compaction: { model: 'broken/sum' },
+      },
+    });
+    const events: AgentEvent[] = [];
+    engine.on((ev) => events.push(ev));
+    await engine.handleInput('do something');
+    await engine.handleInput('/compact');
+    await engine.dispose();
+
+    const warns = events.filter(
+      (e) => e.type === 'status' && /compaction\.model "broken\/sum" failed to resolve/.test(e.message),
+    );
+    expect(warns).toHaveLength(1);
+    // falls back to the session model and still compacts
+    expect(engine.stateRef.messages[0]?.content).toContain('compacted conversation');
+  });
+
+  it('fails fast when the summarizer context window is smaller than the conversation', async () => {
+    const models = {
+      'ollama/test-model': { contextWindow: 32_768, maxOutputTokens: 4096 },
+      'ollama/tiny-sum': { contextWindow: 100, maxOutputTokens: 50 },
+    };
+    const { engine, events } = await makeEngine(
+      [textStep('reply')],
+      { configOverrides: { sessionTitles: false, models, compaction: { model: 'ollama/tiny-sum' } } },
+    );
+    await engine.handleInput('x '.repeat(2000)); // ~1000 tokens of conversation
+    await expect(engine.compact()).rejects.toThrow(/context window \(100\) is smaller/);
+    await engine.dispose();
+
+    expect(
+      events.some(
+        (e) => e.type === 'compaction' && e.phase === 'failed' && /smaller than/.test(e.error ?? ''),
+      ),
+    ).toBe(true);
+  });
+
   it('trips the circuit breaker after repeated bad summaries', async () => {
     await fs.writeFile(path.join(workDir, 'big.txt'), 'x'.repeat(120) + '\n');
     const tiny = { 'ollama/test-model': { contextWindow: 3000, maxOutputTokens: 500 } };

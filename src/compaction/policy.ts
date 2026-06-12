@@ -136,7 +136,6 @@ export class CompactionController {
     if (result.ok) {
       this.ledger.reset();
       this.warnedModel = false;
-      if (kind === 'auto') this.autoFailures = 0;
       const after = this.usage();
       this.deps.events.emit({
         type: 'compaction',
@@ -147,23 +146,41 @@ export class CompactionController {
       });
       this.emitGauge();
       log('info', 'compaction succeeded', { kind, before: before.usedTokens, after: after.usedTokens });
+      if (kind === 'auto') {
+        // Shrink guard: a summary that leaves us at/over the trigger would
+        // re-fire every step, summarizing the summary. Count it toward the
+        // breaker instead of resetting it.
+        if (after.ratio >= this.deps.thresholds().triggerRatio) {
+          log('warn', 'compaction freed too little', { ratioAfter: after.ratio });
+          this.deps.events.emit({
+            type: 'status',
+            level: 'warn',
+            message: 'compaction freed too little context — the kept tail may be too large',
+          });
+          this.recordAutoFailure();
+        } else {
+          this.autoFailures = 0;
+        }
+      }
       return { ok: true };
     }
 
     this.deps.events.emit({ type: 'compaction', phase: 'failed', kind, error: result.error });
     log('warn', 'compaction failed', { kind, error: result.error });
-    if (kind === 'auto') {
-      this.autoFailures++;
-      if (this.autoFailures >= MAX_AUTO_FAILURES) {
-        this.autoDisabled = true;
-        this.deps.events.emit({
-          type: 'status',
-          level: 'warn',
-          message:
-            'auto-compaction disabled after 3 failures — try /compact <focus> manually, or /new for a fresh session',
-        });
-      }
-    }
+    if (kind === 'auto') this.recordAutoFailure();
     return { ok: false, error: result.error };
+  }
+
+  private recordAutoFailure(): void {
+    this.autoFailures++;
+    if (this.autoFailures >= MAX_AUTO_FAILURES && !this.autoDisabled) {
+      this.autoDisabled = true;
+      this.deps.events.emit({
+        type: 'status',
+        level: 'warn',
+        message:
+          'auto-compaction disabled after 3 failures — try /compact <focus> manually, or /new for a fresh session',
+      });
+    }
   }
 }

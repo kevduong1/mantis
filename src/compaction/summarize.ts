@@ -3,6 +3,8 @@ import type { EventBus } from '../engine/events.js';
 import type { Message, UserMessage } from '../engine/messages.js';
 import type { ResolvedModel } from '../providers/registry.js';
 import { streamWithRetry, describeError } from '../providers/retry.js';
+import { estimateTokens } from '../util/tokens.js';
+import { messageTokens } from './ledger.js';
 import { buildCompactionPrompt, buildSummaryMessage, extractSummary } from './prompt.js';
 
 const MIN_SUMMARY_CHARS = 200;
@@ -46,16 +48,28 @@ export async function summarizeAndCompact(opts: SummarizeOptions): Promise<Summa
   const keptIds = state.msgIds.slice(keepStart);
 
   // ---- run the summarization request -----------------------------------------
+  // The summarizer sees the full history; a smaller-context compaction.model
+  // would 400 cryptically — fail fast with something actionable instead.
+  const prompt = buildCompactionPrompt(opts.instructions);
+  const maxTokens = Math.min(SUMMARY_MAX_TOKENS, opts.resolved.profile.maxOutputTokens);
+  const inputEstimate =
+    state.messages.reduce((acc, m) => acc + messageTokens(m), 0) + estimateTokens(prompt);
+  if (inputEstimate > opts.resolved.profile.contextWindow - maxTokens) {
+    return {
+      ok: false,
+      error:
+        `summarizer "${opts.resolved.ref}" context window (${opts.resolved.profile.contextWindow}) is smaller than ` +
+        `the conversation (~${inputEstimate} tokens) — set compaction.model to a larger-context model`,
+    };
+  }
+
   let raw = '';
   try {
     const request = {
       model: opts.resolved.modelId,
       system: 'You summarize coding sessions precisely.',
-      messages: [
-        ...state.messages,
-        { role: 'user', content: buildCompactionPrompt(opts.instructions) } as UserMessage,
-      ],
-      maxTokens: Math.min(SUMMARY_MAX_TOKENS, opts.resolved.profile.maxOutputTokens),
+      messages: [...state.messages, { role: 'user', content: prompt } as UserMessage],
+      maxTokens,
     };
     const stream = streamWithRetry(
       (signal) => opts.resolved.adapter.stream(request, signal),

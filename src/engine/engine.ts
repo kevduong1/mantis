@@ -38,7 +38,7 @@ import type { ToolContext } from '../tools/types.js';
 import { writeTool } from '../tools/write.js';
 import { Semaphore } from '../util/async.js';
 import { ensureDir } from '../util/fsx.js';
-import { gitHead } from '../util/git.js';
+import { gitChangedFiles, gitHead } from '../util/git.js';
 import { shortId } from '../util/ids.js';
 import { initLog, log } from '../util/log.js';
 import { estimateTokens } from '../util/tokens.js';
@@ -186,6 +186,10 @@ export class Engine {
   /** Cached repo orientation map; rebuilt when git HEAD moves. */
   private orientationCache: { text: string; gitHead: string | null } | null = null;
   private schemaTokensCache: { key: string; tokens: number } | null = null;
+  /** One-time warning when compaction.model fails to resolve. */
+  private summarizerWarned = false;
+  /** git HEAD as of the previous turn; undefined = not yet sampled. */
+  private lastGitHead: string | null | undefined;
   /** Mode to restore when leaving plan mode. */
   private prePlanMode: PermissionMode | null = null;
 
@@ -294,8 +298,15 @@ export class Engine {
         if (ref) {
           try {
             return this.registry.resolve(ref);
-          } catch {
-            // fall through to the session model
+          } catch (err) {
+            if (!this.summarizerWarned) {
+              this.summarizerWarned = true;
+              this.events.emit({
+                type: 'status',
+                level: 'warn',
+                message: `compaction.model "${ref}" failed to resolve (${err instanceof Error ? err.message : String(err)}) — summarizing with the session model`,
+              });
+            }
           }
         }
         return this.resolved;
@@ -523,10 +534,16 @@ export class Engine {
   private async orientationText(signal: AbortSignal): Promise<string | null> {
     if (!this.config.orientation.autoOrient) return null;
     const head = await gitHead(this.cwd);
+    this.lastGitHead = head;
     if (this.orientationCache && this.orientationCache.gitHead === head) return this.orientationCache.text;
     const profile = this.resolved.profile;
-    const usable = profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - this.toolSchemaTokens();
-    const budget = this.config.orientation.mapTokens ?? repoMapBudget(Math.max(usable, 4000));
+    const usable = Math.max(
+      4000,
+      profile.contextWindow - profile.maxOutputTokens - estimateTokens(this.systemPrompt) - this.toolSchemaTokens(),
+    );
+    // Clamp config overrides: an oversized mapTokens on a small model would
+    // wedge turn 1 with the map alone.
+    const budget = Math.min(this.config.orientation.mapTokens ?? repoMapBudget(usable), Math.round(usable * 0.1));
     try {
       const map = await buildRepoMap({ cwd: this.cwd, discovery: this.discovery, budgetTokens: budget, signal });
       if (!map) return null;
@@ -535,6 +552,26 @@ export class Engine {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * One-shot notice when git HEAD moved between turns (branch switch, external
+   * commit, or the model's own commits): the model's mental map of files read
+   * earlier is stale. The per-file freshness guard in edit stays the backstop.
+   */
+  private async headChangeNotice(): Promise<string | null> {
+    const head = await gitHead(this.cwd);
+    const prev = this.lastGitHead;
+    this.lastGitHead = head;
+    if (prev === undefined || prev === head) return null;
+    if (prev === null || head === null) return null; // entered/left repo state — nothing to diff
+    const files = await gitChangedFiles(this.cwd, prev, head);
+    if (!files || files.length === 0) return null;
+    const list = tailTruncate(files.join('\n'), 150);
+    return (
+      `[git HEAD moved ${prev.slice(0, 7)} → ${head.slice(0, 7)} since the last turn — changed files:\n` +
+      `${list.text}\nRe-read these before relying on earlier reads.]`
+    );
   }
 
   private async runUserTurn(text: string): Promise<void> {
@@ -556,6 +593,9 @@ export class Engine {
                 }),
               );
             }
+          } else {
+            const notice = await this.headChangeNotice();
+            if (notice) await this.stateRef.appendMessage(userMessage(notice, { synthetic: true }));
           }
           await this.stateRef.appendMessage(userMessage(next));
           await runTurn({

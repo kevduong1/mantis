@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,6 +87,50 @@ describe('auto-orient', () => {
 
     const req = provider.requests[0] as ChatRequest;
     expect(orientationMessages(req)).toHaveLength(0);
+  });
+
+  it('clamps an oversized mapTokens override instead of wedging turn 1', async () => {
+    const tiny = { 'ollama/test-model': { contextWindow: 3000, maxOutputTokens: 500 } };
+    const { engine, provider } = await makeEngine([textStep('hello')], {
+      configOverrides: { sessionTitles: false, models: tiny, orientation: { mapTokens: 50_000 } },
+    });
+    await engine.handleInput('hi');
+    await engine.dispose();
+
+    const req = provider.requests[0] as ChatRequest;
+    const orientation = orientationMessages(req)[0];
+    expect(orientation).toBeDefined();
+    // capped at 10% of usable context (~400 tokens here), nowhere near 50k
+    expect((orientation?.content.length ?? 0) / 4).toBeLessThan(1000);
+  });
+
+  it('notices a git HEAD move between turns and lists changed files once', async () => {
+    // hermetic git: ignore host-level config (signing hooks etc.)
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    const git = (args: string[]) =>
+      new Promise<void>((resolve, reject) =>
+        execFile('git', args, { cwd: workDir, env }, (err) => (err ? reject(err) : resolve())),
+      );
+    await git(['init', '-q']);
+    await git(['config', 'user.email', 'test@test']);
+    await git(['config', 'user.name', 'test']);
+    await git(['add', '.']);
+    await git(['commit', '-qm', 'one']);
+
+    const { engine, provider } = await makeEngine([textStep('a'), textStep('b'), textStep('c')]);
+    await engine.handleInput('first');
+
+    await fs.writeFile(path.join(workDir, 'src', 'app.ts'), 'export function main() {\n  return 2;\n}\n');
+    await git(['add', '.']);
+    await git(['commit', '-qm', 'two']);
+    await engine.handleInput('second');
+    await engine.handleInput('third'); // no HEAD move → no second notice
+    await engine.dispose();
+
+    const lastReq = provider.requests.at(-1) as ChatRequest;
+    const notices = lastReq.messages.filter((m) => m.role === 'user' && m.content.includes('git HEAD moved'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.content).toContain('src/app.ts');
   });
 
   it('folds the map into the post-compaction summary message', async () => {
