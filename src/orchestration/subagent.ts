@@ -115,15 +115,21 @@ export async function runSubagent(opts: SubagentRunOptions): Promise<string> {
       const finalText = lastAssistantText(state);
       await store.flush();
 
+      // The child transcript is on disk either way — point at it so failures
+      // can be introspected with /resume instead of dead-ending on a message.
       if (result.stopReason === 'aborted') {
-        throw new Error('interrupted');
+        throw new Error(`interrupted (child session ${sessionId})`);
       }
       if (finalText.trim() === '') {
-        throw new Error(`agent produced no report (stop: ${result.stopReason})`);
+        const lastErr = lastToolError(state);
+        throw new Error(
+          `agent produced no report (stop: ${result.stopReason}` +
+            `${lastErr ? `; last tool error — ${lastErr}` : ''}; inspect with /resume ${sessionId})`,
+        );
       }
       const capped = tailTruncate(finalText, opts.def.resultCap ?? RESULT_TOKEN_CAP);
       const tokens = estimateTokens(finalText);
-      return `${capped.text}${capped.truncated ? '\n[report truncated]' : ''}\n[agent ${opts.def.name}/${agentId} done: ${steps} steps, ~${Math.round(tokens / 100) / 10}k tokens]`;
+      return `${capped.text}${capped.truncated ? '\n[report truncated]' : ''}\n[agent ${opts.def.name}/${agentId} done: ${steps} steps, ~${Math.round(tokens / 100) / 10}k tokens, session ${sessionId}]`;
     } finally {
       off();
       offSteps();
@@ -139,4 +145,16 @@ function lastAssistantText(state: AgentState): string {
     if (m?.role === 'assistant' && m.content.trim() !== '') return m.content;
   }
   return '';
+}
+
+/** Most recent failing tool result, one line, for no-report diagnostics. */
+function lastToolError(state: AgentState): string | null {
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const m = state.messages[i];
+    if (m?.role === 'toolResult' && m.isError) {
+      const firstLine = m.content.split('\n')[0] ?? '';
+      return `${m.toolName}: ${firstLine.slice(0, 200)}`;
+    }
+  }
+  return null;
 }

@@ -49,6 +49,21 @@ describe('runChecks', () => {
     expect(results[1]).toMatchObject({ ok: false });
     expect(results[1]?.output).toContain('oops');
   });
+
+  it('honors a per-command timeout and keeps output produced before the kill', async () => {
+    const started = Date.now();
+    const results = await runChecks(workDir, [{ cmd: 'echo started; sleep 30', timeoutMs: 300 }], signal);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(results[0]).toMatchObject({ ok: false });
+    expect(results[0]?.output).toContain('started');
+    expect(results[0]?.output).toContain('timed out after 0.3s');
+  });
+
+  it('accepts mixed string and object entries', async () => {
+    const results = await runChecks(workDir, ['echo a', { cmd: 'echo b' }], signal);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    expect(results[1]?.cmd).toBe('echo b');
+  });
 });
 
 describe('post-edit check loop', () => {

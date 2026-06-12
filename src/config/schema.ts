@@ -72,7 +72,14 @@ export const ConfigSchema = z.object({
     })
     .default({ warnRatio: 0.7, pruneRatio: 0.75, triggerRatio: 0.85, keepLastMessages: 8 }),
   /** Commands run when the model finishes a turn that edited files (e.g. "npm run typecheck"). */
-  checks: z.array(z.string()).default([]),
+  checks: z
+    .array(
+      z.union([
+        z.string(),
+        z.object({ cmd: z.string(), timeoutMs: z.number().int().positive().optional() }),
+      ]),
+    )
+    .default([]),
   orientation: z
     .object({
       /** Inject a repo map as a synthetic message on the first turn (and after compaction). */
@@ -89,6 +96,7 @@ export const ConfigSchema = z.object({
 export type MantisConfig = z.infer<typeof ConfigSchema>;
 export type ProviderEntry = z.infer<typeof ProviderEntrySchema>;
 export type ModelOverride = z.infer<typeof ModelOverrideSchema>;
+export type CheckEntry = MantisConfig['checks'][number];
 
 export const DEFAULT_PROVIDERS: Record<string, ProviderEntry> = {
   // 127.0.0.1, not localhost: Node may try ::1 first, and Ollama/LM Studio

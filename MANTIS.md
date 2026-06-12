@@ -25,7 +25,7 @@ TypeScript CLI coding agent for small local LLMs. Node 22+, ESM, strict TS, zero
 ## Small-LLM features (config knobs)
 - `orientation.autoOrient` (default on): repo map injected as a synthetic message on turn 1 and folded into compaction summaries; `orientation.mapTokens` overrides the ~2%-of-context budget
 - `/explore <question>`: harness-driven locator → code-reader fan-out; injects a context pack (works at every tool tier — the engine, not the model, orchestrates)
-- `checks: ["npm run typecheck"]` (project settings): run when the model finishes a turn that edited files; failures feed back as a synthetic message (max 2 rounds/turn)
+- `checks: ["npm run typecheck"]` (project settings): run when the model finishes a turn that edited files; failures feed back as a synthetic message (max 2 rounds/turn); entries may be `{"cmd": "...", "timeoutMs": ...}` to override the 120s default
 - `models.<ref>.toolMode: "prompted"`: Hermes-style <tool_call> codec for servers with broken/absent native tool calling
 - `edit_lines` tool: line-range fallback when exact-match edit fails; `outline` tool: signatures-only file view
 

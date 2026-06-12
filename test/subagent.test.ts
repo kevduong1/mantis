@@ -77,6 +77,8 @@ describe('subagents', () => {
     const result = parentReq2.messages.at(-1);
     expect(result?.role === 'toolResult' && result.content).toContain('The secret is 42');
     expect(result?.role === 'toolResult' && result.content).toMatch(/\[agent explorer\/[a-z0-9]+ done: \d+ steps/);
+    // the child transcript is addressable for introspection
+    expect(result?.role === 'toolResult' && result.content).toMatch(/session \S+\]/);
 
     // wrapped child events surfaced
     expect(events.some((e) => e.type === 'subagent' && e.event.type === 'tool-end')).toBe(true);
@@ -97,6 +99,26 @@ describe('subagents', () => {
     expect(result?.role === 'toolResult' && result.isError).toBe(true);
     expect(result?.role === 'toolResult' && result.content).toContain('general');
     expect(result?.role === 'toolResult' && result.content).toContain('explorer');
+  });
+
+  it('reports the child session and last tool error when the agent produces no report', async () => {
+    const { engine, provider } = await makeEngine([
+      // parent step 1: spawn the agent
+      toolCallStep('task', { description: 'doomed', prompt: 'read a file that is not there', agent: 'explorer' }),
+      // child step 1: failing read
+      toolCallStep('read', { path: 'missing.txt' }),
+      // child step 2: gives up silently (no report text)
+      textStep(''),
+      // parent step 2: reacts to the failure
+      textStep('parent done'),
+    ]);
+    await engine.handleInput('go');
+    await engine.dispose();
+
+    const result = (provider.requests[3] as ChatRequest).messages.at(-1);
+    expect(result?.role === 'toolResult' && result.isError).toBe(true);
+    expect(result?.role === 'toolResult' && result.content).toMatch(/last tool error — read:/);
+    expect(result?.role === 'toolResult' && result.content).toMatch(/inspect with \/resume \S+/);
   });
 
   it('children cannot spawn (task tool excluded from child registry)', async () => {
