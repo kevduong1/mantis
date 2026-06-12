@@ -143,6 +143,63 @@ describe('agent loop', () => {
     const last = req2.messages.at(-1);
     expect(last?.role === 'toolResult' && last.isError).toBe(true);
     expect(last?.role === 'toolResult' && last.content).toMatch(/Invalid JSON arguments for read/);
+    // the parse-error path carries the same schema hint as the validation path
+    expect(last?.role === 'toolResult' && last.content).toMatch(/Expected: \{.*path/);
+  });
+
+  it('deduplicates identical calls within a parallel step', async () => {
+    await fs.writeFile(path.join(workDir, 'a.txt'), 'a\n');
+    const parallelProfile = { 'ollama/test-model': { supportsParallelToolCalls: true } };
+    const { engine, provider, events } = await makeEngine(
+      [
+        [
+          { type: 'tool-call-start', index: 0, id: 'c0', name: 'read' },
+          { type: 'tool-call-delta', index: 0, argsDelta: '{"path":"a.txt"}' },
+          { type: 'tool-call-start', index: 1, id: 'c1', name: 'read' },
+          { type: 'tool-call-delta', index: 1, argsDelta: '{"path":"a.txt"}' },
+          { type: 'done', stopReason: 'tool_use', usage: {} },
+        ],
+        textStep('done'),
+      ],
+      { configOverrides: { sessionTitles: false, models: parallelProfile } },
+    );
+    await engine.handleInput('go');
+    await engine.dispose();
+
+    const req2 = provider.requests[1] as ChatRequest;
+    const results = req2.messages.filter((m) => m.role === 'toolResult');
+    expect(results).toHaveLength(2);
+    expect(results[0]?.role === 'toolResult' && results[0].content).toContain('1:a');
+    expect(results[1]?.role === 'toolResult' && results[1].content).toMatch(/duplicate of another call/);
+    // executed once: only one tool-start for the read
+    expect(events.filter((e) => e.type === 'tool-start')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'harness' && e.kind === 'dedup' && e.tool === 'read')).toBe(true);
+  });
+
+  it('still runs distinct calls in a parallel step', async () => {
+    await fs.writeFile(path.join(workDir, 'a.txt'), 'a\n');
+    await fs.writeFile(path.join(workDir, 'b.txt'), 'b\n');
+    const parallelProfile = { 'ollama/test-model': { supportsParallelToolCalls: true } };
+    const { engine, provider } = await makeEngine(
+      [
+        [
+          { type: 'tool-call-start', index: 0, id: 'c0', name: 'read' },
+          { type: 'tool-call-delta', index: 0, argsDelta: '{"path":"a.txt"}' },
+          { type: 'tool-call-start', index: 1, id: 'c1', name: 'read' },
+          { type: 'tool-call-delta', index: 1, argsDelta: '{"path":"b.txt"}' },
+          { type: 'done', stopReason: 'tool_use', usage: {} },
+        ],
+        textStep('done'),
+      ],
+      { configOverrides: { sessionTitles: false, models: parallelProfile } },
+    );
+    await engine.handleInput('go');
+    await engine.dispose();
+
+    const results = (provider.requests[1] as ChatRequest).messages.filter((m) => m.role === 'toolResult');
+    expect(results).toHaveLength(2);
+    expect(results[0]?.role === 'toolResult' && results[0].content).toContain('1:a');
+    expect(results[1]?.role === 'toolResult' && results[1].content).toContain('1:b');
   });
 
   it('suggests the closest tool name for unknown tools', async () => {

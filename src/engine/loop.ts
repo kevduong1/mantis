@@ -237,7 +237,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
       rt.events.emit({
         type: 'status',
         level: 'warn',
-        message: 'ending turn: the model repeated the same step 5 times',
+        message: 'ending turn: the model kept repeating the same steps',
       });
       // answer the dangling calls so the wire stays valid, then stop
       for (const call of toolCalls) {
@@ -388,9 +388,26 @@ async function executeToolCalls(rt: TurnRuntime, calls: ToolCall[]): Promise<Too
   // run the first, teach the model about the rest.
   let effective = calls;
   let ignored: ToolCall[] = [];
+  const duplicates: ToolCall[] = [];
   if (!profile.supportsParallelToolCalls && calls.length > 1) {
     effective = calls.slice(0, 1);
     ignored = calls.slice(1);
+  } else if (calls.length > 1) {
+    // Sloppy models emit the same call twice in one step (tagged + fenced,
+    // or plain repetition): run it once, answer the copies.
+    const seen = new Set<string>();
+    const unique: ToolCall[] = [];
+    for (const call of calls) {
+      const key = `${call.name}\n${call.rawArgs}`;
+      if (seen.has(key)) {
+        duplicates.push(call);
+        rt.events.emit({ type: 'harness', kind: 'dedup', tool: call.name });
+      } else {
+        seen.add(key);
+        unique.push(call);
+      }
+    }
+    effective = unique;
   }
 
   const results = new Map<string, ToolResultMessage>();
@@ -434,6 +451,14 @@ async function executeToolCalls(rt: TurnRuntime, calls: ToolCall[]): Promise<Too
       toolResultMessage(call, 'ignored: send one tool call per step', { isError: true }),
     );
   }
+  for (const call of duplicates) {
+    results.set(
+      call.id,
+      toolResultMessage(call, 'duplicate of another call in this step — see its result; send each call once', {
+        isError: true,
+      }),
+    );
+  }
 
   return calls.map(
     (call) =>
@@ -453,10 +478,11 @@ async function executeSingleCall(rt: TurnRuntime, call: ToolCall): Promise<ToolR
   };
 
   if (call.parseError) {
+    const hint = paramHint(rt, call.name);
     return finish(
       toolResultMessage(
         call,
-        `Invalid JSON arguments for ${call.name}: ${call.parseError}. Re-send the call with valid JSON arguments.`,
+        `Invalid JSON arguments for ${call.name}: ${call.parseError}. Re-send the call with valid JSON arguments.${hint ? ` ${hint}` : ''}`,
         { isError: true },
       ),
     );
