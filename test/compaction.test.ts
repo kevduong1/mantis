@@ -197,6 +197,11 @@ describe('auto-compaction end to end', () => {
     const compactions = events.filter((e) => e.type === 'compaction');
     expect(compactions.some((c) => c.type === 'compaction' && c.phase === 'end' && c.kind === 'auto')).toBe(true);
 
+    // the start event carries the decision rationale: ratio vs the threshold it crossed
+    const start = compactions.find((c) => c.type === 'compaction' && c.phase === 'start' && c.kind === 'auto');
+    expect(start?.type === 'compaction' && start.ratio).toBeGreaterThan(0.85);
+    expect(start?.type === 'compaction' && start.threshold).toBeGreaterThan(0);
+
     // The post-compaction request starts from the summary message.
     const lastReq = provider.requests[provider.requests.length - 1] as ChatRequest;
     const first = lastReq.messages[0];

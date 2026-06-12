@@ -67,6 +67,7 @@ export class CompactionController {
     // needed) nudge the model. Warning before compacting would persist a
     // stale reminder into the kept tail.
     if (ratio >= t.pruneRatio) {
+      const decisionRatio = ratio;
       const state = this.deps.getState();
       const result = pruneToolResults(state.messages, { keepLast: t.keepLastMessages });
       if (result.prunedCount > 0) {
@@ -77,9 +78,17 @@ export class CompactionController {
           kind: 'prune',
           tokensBefore: this.usage().usedTokens + result.tokensSaved,
           tokensAfter: this.usage().usedTokens,
+          ratio: decisionRatio,
+          threshold: t.pruneRatio,
         });
         ratio = this.usage().ratio;
         this.emitGauge();
+        log('info', 'pruned tool results', {
+          prunedCount: result.prunedCount,
+          tokensSaved: result.tokensSaved,
+          ratioBefore: decisionRatio,
+          ratioAfter: ratio,
+        });
       }
     }
 
@@ -102,7 +111,14 @@ export class CompactionController {
   /** Tier (b)/(c). Manual /compact passes kind:'manual' (+ instructions). */
   async compact(signal: AbortSignal, kind: 'auto' | 'manual', instructions?: string): Promise<{ ok: boolean; error?: string }> {
     const before = this.usage();
-    this.deps.events.emit({ type: 'compaction', phase: 'start', kind, tokensBefore: before.usedTokens });
+    this.deps.events.emit({
+      type: 'compaction',
+      phase: 'start',
+      kind,
+      tokensBefore: before.usedTokens,
+      ratio: before.ratio,
+      ...(kind === 'auto' ? { threshold: this.deps.thresholds().triggerRatio } : {}),
+    });
 
     const result = await summarizeAndCompact({
       state: this.deps.getState(),

@@ -7,6 +7,7 @@
  */
 import { createEngine } from '../src/engine/engine.js';
 import { bootstrapNetwork } from '../src/util/net-bootstrap.js';
+import { percentile } from './lib.js';
 
 interface BenchArgs {
   model?: string;
@@ -51,7 +52,19 @@ async function main(): Promise<void> {
     configOverrides: { sessionTitles: false, ...(args.overrides ?? {}) },
   });
 
-  const counters = { steps: 0, toolCalls: 0, toolErrors: 0, inputTokens: 0, outputTokens: 0 };
+  const counters = {
+    steps: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+    repairs: 0,
+    loopNudges: 0,
+    loopStops: 0,
+    compactions: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+  };
+  const stepDurations: number[] = [];
+  let stepStartedAt = 0;
   let finalText = '';
   let stopReason = 'unknown';
 
@@ -62,12 +75,25 @@ async function main(): Promise<void> {
     switch (ev.type) {
       case 'step-start':
         counters.steps++;
+        stepStartedAt = Date.now();
         break;
       case 'tool-end':
         counters.toolCalls++;
         if (ev.result.isError) counters.toolErrors++;
         break;
+      case 'harness':
+        if (ev.kind === 'repair') counters.repairs++;
+        else if (ev.kind === 'loop-nudge' || ev.kind === 'failed-call-nudge') counters.loopNudges++;
+        else if (ev.kind === 'loop-stop') counters.loopStops++;
+        break;
+      case 'compaction':
+        if (ev.phase === 'end') counters.compactions++;
+        break;
       case 'assistant':
+        if (stepStartedAt > 0) {
+          stepDurations.push(Date.now() - stepStartedAt);
+          stepStartedAt = 0;
+        }
         if (ev.message.content.trim() !== '') finalText = ev.message.content;
         if (ev.message.usage?.promptTokens) counters.inputTokens = ev.message.usage.promptTokens;
         if (ev.message.usage?.completionTokens) counters.outputTokens += ev.message.usage.completionTokens;
@@ -88,6 +114,8 @@ async function main(): Promise<void> {
       result: {
         stopReason,
         durationMs: Date.now() - started,
+        stepP50Ms: Math.round(percentile(stepDurations, 50)),
+        stepP95Ms: Math.round(percentile(stepDurations, 95)),
         ...counters,
         finalText,
       },

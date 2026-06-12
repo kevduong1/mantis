@@ -1,6 +1,6 @@
 import type { MantisConfig } from '../config/schema.js';
 import type { PermissionBroker } from '../permissions/broker.js';
-import { parseToolArgs } from '../providers/json-repair.js';
+import { parseToolArgs, repairNote } from '../providers/json-repair.js';
 import type { ResolvedModel } from '../providers/registry.js';
 import { describeError, streamWithRetry } from '../providers/retry.js';
 import type { ChatRequest } from '../providers/types.js';
@@ -233,6 +233,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
     // ---- loop detection -------------------------------------------------------
     const loopVerdict = detector.checkStep(assistant);
     if (loopVerdict === 'stop') {
+      rt.events.emit({ type: 'harness', kind: 'loop-stop' });
       rt.events.emit({
         type: 'status',
         level: 'warn',
@@ -259,6 +260,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
     }
 
     if (loopVerdict === 'nudge') {
+      rt.events.emit({ type: 'harness', kind: 'loop-nudge' });
       await rt.state.appendMessage(
         userMessage('[you repeated the same step — if the task is done, summarize and stop; otherwise change approach]', {
           synthetic: true,
@@ -266,6 +268,7 @@ export async function runTurn(rt: TurnRuntime): Promise<TurnResult> {
       );
       rt.events.emit({ type: 'status', level: 'warn', message: 'nudged the model out of a repeat loop' });
     } else if (failedCallNudge) {
+      rt.events.emit({ type: 'harness', kind: 'failed-call-nudge' });
       await rt.state.appendMessage(
         userMessage('[that exact tool call already failed — fix the arguments or try a different tool]', {
           synthetic: true,
@@ -335,11 +338,13 @@ function buildToolCalls(
     const id = acc.id || `call_${turnId}_${index}`;
     const parsed = parseToolArgs(acc.args);
     if (parsed.ok) {
-      if (parsed.repairNote) {
+      const note = repairNote(parsed.rung);
+      if (note) {
+        rt.events.emit({ type: 'harness', kind: 'repair', tool: acc.name, detail: parsed.rung });
         rt.events.emit({
           type: 'status',
           level: 'info',
-          message: `${acc.name}: ${parsed.repairNote}`,
+          message: `${acc.name}: ${note}`,
         });
       }
       toolCalls.push({ id, name: acc.name, args: parsed.value, rawArgs: acc.args });

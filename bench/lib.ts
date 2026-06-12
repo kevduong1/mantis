@@ -18,6 +18,15 @@ export interface RunRecord {
   pathErrors: number;
   /** tool calls whose JSON args needed the repair ladder. */
   repairs: number;
+  /** loop-detector nudges (repeated steps or repeated failing calls). */
+  loopNudges: number;
+  /** turns ended by the loop detector. */
+  loopStops: number;
+  /** compaction events that completed (prune or summarize). */
+  compactions: number;
+  /** model-step latency percentiles (step-start → finalized assistant message). */
+  stepP50Ms: number;
+  stepP95Ms: number;
   inputTokens: number;
   outputTokens: number;
   durationMs: number;
@@ -32,6 +41,11 @@ export interface TaskSummary {
   meanToolErrors: number;
   meanPathErrors: number;
   meanRepairs: number;
+  meanLoopNudges: number;
+  meanLoopStops: number;
+  meanCompactions: number;
+  meanStepP50Ms: number;
+  meanStepP95Ms: number;
   meanInputTokens: number;
   meanOutputTokens: number;
   meanDurationMs: number;
@@ -62,6 +76,14 @@ function mean(values: number[]): number {
   return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
+/** Nearest-rank percentile; p in [0,100]. Returns 0 for empty input. */
+export function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.ceil((p / 100) * sorted.length);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, rank - 1))] as number;
+}
+
 /** Group records by task and average the counters. Sorted by task name. */
 export function summarize(records: RunRecord[]): TaskSummary[] {
   const byTask = new Map<string, RunRecord[]>();
@@ -81,6 +103,11 @@ export function summarize(records: RunRecord[]): TaskSummary[] {
       meanToolErrors: mean(runs.map((r) => r.toolErrors)),
       meanPathErrors: mean(runs.map((r) => r.pathErrors ?? 0)),
       meanRepairs: mean(runs.map((r) => r.repairs ?? 0)),
+      meanLoopNudges: mean(runs.map((r) => r.loopNudges ?? 0)),
+      meanLoopStops: mean(runs.map((r) => r.loopStops ?? 0)),
+      meanCompactions: mean(runs.map((r) => r.compactions ?? 0)),
+      meanStepP50Ms: mean(runs.map((r) => r.stepP50Ms ?? 0)),
+      meanStepP95Ms: mean(runs.map((r) => r.stepP95Ms ?? 0)),
       meanInputTokens: mean(runs.map((r) => r.inputTokens)),
       meanOutputTokens: mean(runs.map((r) => r.outputTokens)),
       meanDurationMs: mean(runs.map((r) => r.durationMs)),
@@ -103,7 +130,20 @@ interface CompareRow {
   cells: string[];
 }
 
-const COMPARE_COLUMNS = ['pass', 'steps', 'toolErr', 'pathErr', 'repairs', 'inTok', 'outTok', 'ms'] as const;
+const COMPARE_COLUMNS = [
+  'pass',
+  'steps',
+  'toolErr',
+  'pathErr',
+  'repairs',
+  'loops',
+  'stops',
+  'compact',
+  'p95ms',
+  'inTok',
+  'outTok',
+  'ms',
+] as const;
 
 function rowFor(task: string, a: TaskSummary | undefined, b: TaskSummary | undefined): CompareRow {
   const pair = (
@@ -131,6 +171,10 @@ function rowFor(task: string, a: TaskSummary | undefined, b: TaskSummary | undef
       pair((s) => s.meanToolErrors),
       pair((s) => s.meanPathErrors),
       pair((s) => s.meanRepairs),
+      pair((s) => s.meanLoopNudges),
+      pair((s) => s.meanLoopStops),
+      pair((s) => s.meanCompactions),
+      pair((s) => s.meanStepP95Ms),
       pair((s) => s.meanInputTokens),
       pair((s) => s.meanOutputTokens),
       pair((s) => s.meanDurationMs),
@@ -176,6 +220,11 @@ function totals(summaries: TaskSummary[]): TaskSummary {
     meanToolErrors: weighted((s) => s.meanToolErrors),
     meanPathErrors: weighted((s) => s.meanPathErrors),
     meanRepairs: weighted((s) => s.meanRepairs),
+    meanLoopNudges: weighted((s) => s.meanLoopNudges),
+    meanLoopStops: weighted((s) => s.meanLoopStops),
+    meanCompactions: weighted((s) => s.meanCompactions),
+    meanStepP50Ms: weighted((s) => s.meanStepP50Ms),
+    meanStepP95Ms: weighted((s) => s.meanStepP95Ms),
     meanInputTokens: weighted((s) => s.meanInputTokens),
     meanOutputTokens: weighted((s) => s.meanOutputTokens),
     meanDurationMs: weighted((s) => s.meanDurationMs),

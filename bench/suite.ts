@@ -19,7 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '../src/engine/engine.js';
 import { bootstrapNetwork } from '../src/util/net-bootstrap.js';
-import { summarize, type RunRecord } from './lib.js';
+import { percentile, summarize, type RunRecord } from './lib.js';
 
 interface SuiteArgs {
   model?: string;
@@ -128,7 +128,20 @@ async function runOnce(task: TaskSpec, run: number, args: SuiteArgs): Promise<Ru
   }
 
   const started = Date.now();
-  const counters = { steps: 0, toolCalls: 0, toolErrors: 0, pathErrors: 0, repairs: 0, inputTokens: 0, outputTokens: 0 };
+  const counters = {
+    steps: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+    pathErrors: 0,
+    repairs: 0,
+    loopNudges: 0,
+    loopStops: 0,
+    compactions: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+  };
+  const stepDurations: number[] = [];
+  let stepStartedAt = 0;
   let stopReason = 'unknown';
 
   const engine = await createEngine({
@@ -148,6 +161,7 @@ async function runOnce(task: TaskSpec, run: number, args: SuiteArgs): Promise<Ru
     switch (ev.type) {
       case 'step-start':
         counters.steps++;
+        stepStartedAt = Date.now();
         break;
       case 'tool-end':
         counters.toolCalls++;
@@ -156,12 +170,19 @@ async function runOnce(task: TaskSpec, run: number, args: SuiteArgs): Promise<Ru
           if (ev.result.content.startsWith('File not found')) counters.pathErrors++;
         }
         break;
-      case 'status':
-        if (ev.message.includes('extracted JSON from surrounding text') || ev.message.includes('repaired malformed JSON')) {
-          counters.repairs++;
-        }
+      case 'harness':
+        if (ev.kind === 'repair') counters.repairs++;
+        else if (ev.kind === 'loop-nudge' || ev.kind === 'failed-call-nudge') counters.loopNudges++;
+        else if (ev.kind === 'loop-stop') counters.loopStops++;
+        break;
+      case 'compaction':
+        if (ev.phase === 'end') counters.compactions++;
         break;
       case 'assistant':
+        if (stepStartedAt > 0) {
+          stepDurations.push(Date.now() - stepStartedAt);
+          stepStartedAt = 0;
+        }
         if (ev.message.usage?.promptTokens) counters.inputTokens += ev.message.usage.promptTokens;
         if (ev.message.usage?.completionTokens) counters.outputTokens += ev.message.usage.completionTokens;
         break;
@@ -198,6 +219,8 @@ async function runOnce(task: TaskSpec, run: number, args: SuiteArgs): Promise<Ru
     pass: graded.ok,
     stopReason,
     durationMs: Date.now() - started,
+    stepP50Ms: Math.round(percentile(stepDurations, 50)),
+    stepP95Ms: Math.round(percentile(stepDurations, 95)),
     ...counters,
   };
 }

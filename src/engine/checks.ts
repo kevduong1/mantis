@@ -6,6 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { headTailTruncate } from '../tools/truncate.js';
+import { log } from '../util/log.js';
 
 const CHECK_TIMEOUT_MS = 120_000;
 const OUTPUT_TOKEN_CAP = 1500;
@@ -22,7 +23,10 @@ export async function runChecks(cwd: string, commands: string[], signal: AbortSi
   const results: CheckResult[] = [];
   for (const cmd of commands) {
     if (signal.aborted) break;
-    results.push(await runOne(cwd, cmd, signal));
+    const started = Date.now();
+    const result = await runOne(cwd, cmd, signal);
+    log(result.ok ? 'info' : 'warn', 'post-edit check', { cmd, ok: result.ok, durationMs: Date.now() - started });
+    results.push(result);
   }
   return results;
 }

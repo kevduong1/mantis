@@ -111,8 +111,24 @@ describe('agent loop', () => {
 
     const status = events.filter((e) => e.type === 'status');
     expect(status.some((s) => s.type === 'status' && /repaired/.test(s.message))).toBe(true);
+    const harness = events.find((e) => e.type === 'harness');
+    expect(harness).toMatchObject({ type: 'harness', kind: 'repair', tool: 'read', detail: 'repaired' });
     const toolEnd = events.find((e) => e.type === 'tool-end');
     expect(toolEnd?.type === 'tool-end' && toolEnd.result.isError).toBeFalsy();
+  });
+
+  it('emits harness events for loop nudges and stops', async () => {
+    await fs.writeFile(path.join(workDir, 'a.txt'), 'x\n');
+    const repeated = toolCallStep('read', { path: 'a.txt' });
+    const { engine, events } = await makeEngine([repeated, repeated, repeated, repeated, repeated]);
+    await engine.handleInput('go');
+    await engine.dispose();
+
+    const kinds = events.filter((e) => e.type === 'harness').map((e) => (e.type === 'harness' ? e.kind : ''));
+    expect(kinds.filter((k) => k === 'loop-nudge')).toHaveLength(2); // steps 3 and 4
+    expect(kinds.filter((k) => k === 'loop-stop')).toHaveLength(1); // step 5 ends the turn
+    const turnEnd = events.find((e) => e.type === 'turn-end');
+    expect(turnEnd?.type === 'turn-end' && turnEnd.stopReason).toBe('error');
   });
 
   it('answers unparseable args with an actionable error result', async () => {

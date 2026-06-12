@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractJsonObject, parseToolArgs } from '../src/providers/json-repair.js';
+import { extractJsonObject, parseToolArgs, repairNote } from '../src/providers/json-repair.js';
 
 describe('parseToolArgs', () => {
   const good: Array<[string, string, Record<string, unknown>]> = [
@@ -31,11 +31,19 @@ describe('parseToolArgs', () => {
     });
   }
 
-  it('notes when repair was needed', () => {
+  it('reports the rung that succeeded', () => {
     const strict = parseToolArgs('{"a":1}');
-    expect(strict.ok && strict.repairNote).toBeFalsy();
+    expect(strict.ok && strict.rung).toBe('strict');
+    const extracted = parseToolArgs('Sure! {"a":1}');
+    expect(extracted.ok && extracted.rung).toBe('extracted');
     const repaired = parseToolArgs('{a: 1,}');
-    expect(repaired.ok && repaired.repairNote).toBeTruthy();
+    expect(repaired.ok && repaired.rung).toBe('repaired');
+  });
+
+  it('derives a human note from the rung', () => {
+    expect(repairNote('strict')).toBeNull();
+    expect(repairNote('extracted')).toMatch(/extracted/);
+    expect(repairNote('repaired')).toMatch(/repaired/);
   });
 
   const bad: Array<[string, string]> = [

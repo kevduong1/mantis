@@ -72,7 +72,19 @@ export type AgentEvent =
       kind: 'auto' | 'manual' | 'prune';
       tokensBefore?: number;
       tokensAfter?: number;
+      /** Decision rationale: context ratio that triggered this, and the threshold it crossed. */
+      ratio?: number;
+      threshold?: number;
       error?: string;
+    }
+  /** Machine-readable harness decision (repair ladder, loop detection, dedup) for bench counters. */
+  | {
+      type: 'harness';
+      kind: 'repair' | 'loop-nudge' | 'loop-stop' | 'failed-call-nudge' | 'dedup';
+      /** Tool name for tool-scoped kinds (repair, dedup, failed-call-nudge). */
+      tool?: string;
+      /** Detail such as the repair rung ('extracted' | 'repaired'). */
+      detail?: string;
     }
   | { type: 'context'; usedTokens: number; budgetTokens: number; ratio: number }
   | { type: 'command-result'; result: CommandResult }
